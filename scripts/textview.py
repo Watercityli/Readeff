@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Token-friendly reader for plain text, markdown/rst, logs and other big text files. Stdlib only, streaming.
+
+  probe     <file>                    size, lines, tokens, line stats, heading outline (md/rst), log levels/time span, top templates
+  lines     <file> 120:180            line range with numbers
+  head|tail <file> [-n 40]
+  grep      <file> REGEX [-C 2] [-m 50]   matches with context and line numbers
+  templates <file> [--level ERROR] [--top 30] [--rare 10]   collapse repeated log lines (numbers/ids/times masked)
+  section   <file> REGEX              markdown/rst section under matching heading
+  strings   <file> [--min 6]          printable text runs from a binary file (old .doc/.xls, exe, unknown)
+"""
+import argparse, os, re, sys
+from collections import Counter, deque, OrderedDict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import emit, human, decode_bytes, add_common_args  # noqa: E402
+
+LEVEL_RE = re.compile(r"\b(FATAL|CRITICAL|CRIT|ERROR|ERR|SEVERE|WARNING|WARN|NOTICE|INFO|DEBUG|TRACE|VERBOSE)\b|level=(\w+)", re.I)
+LEVEL_NORM = {"WARNING": "WARN", "ERR": "ERROR", "CRIT": "CRITICAL", "SEVERE": "ERROR"}
+TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}|\d{2}/\w{3}/\d{4}:\d{2}:\d{2}:\d{2}|\b\w{3} +\d{1,2} \d{2}:\d{2}:\d{2}|\d{2}[./]\d{2}[./]\d{4} \d{2}:\d{2}:\d{2}")
+MASKS = [
+    (re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?"), "<TS>"),
+    (re.compile(r"\d{2}/\w{3}/\d{4}:\d{2}:\d{2}:\d{2}(?: [+-]\d{4})?"), "<TS>"),
+    (re.compile(r"\b\w{3} +\d{1,2} \d{2}:\d{2}:\d{2}\b"), "<TS>"),
+    (re.compile(r"\b\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?\b"), "<T>"),
+    (re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I), "<UUID>"),
+    (re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b"), "<IP>"),
+    (re.compile(r"\b0x[0-9a-f]+\b|\b[0-9a-f]{12,}\b", re.I), "<HEX>"),
+    (re.compile(r"\"[^\"]{20,}\"|'[^']{20,}'"), "<STR>"),
+    (re.compile(r"(?<![A-Za-z_])\d+(?:[.,]\d+)?"), "<N>"),
+]
+MD_H = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+RST_UL = re.compile(r"^([=\-~^\"'`#*+])\1{2,}\s*$")
+
+
+def open_text(path):
+    with open(path, "rb") as f:
+        head = f.read(65536)
+    _, enc = decode_bytes(head)
+    return open(path, encoding=enc, errors="replace", newline=None), enc
+
+
+def iter_lines(path):
+    f, _ = open_text(path)
+    with f:
+        for i, l in enumerate(f, 1):
+            yield i, l.rstrip("\n")
+
+
+def mask(l):
+    for rx, rep in MASKS:
+        l = rx.sub(rep, l)
+    return l
+
+
+def headings(path):
+    """[(line_no, level, text)] for markdown (#) and rst/setext (underline) headings; skips fenced code."""
+    res, prev, fence, levels = [], None, False, {}
+    for i, l in iter_lines(path):
+        s = l.rstrip()
+        if s.startswith(("```", "~~~")):
+            fence = not fence
+        elif not fence:
+            m = MD_H.match(s)
+            if m:
+                res.append((i, len(m.group(1)), m.group(2)))
+            elif (prev and prev[1].strip() and RST_UL.match(s) and len(s) >= len(prev[1].strip()) * 0.6
+                  and not prev[1].startswith((" ", "-", "*", "|"))):
+                ch = s[0]
+                levels.setdefault(ch, len(levels) + 1)
+                res.append((prev[0], levels[ch], prev[1].strip()))
+        prev = (i, s)
+    return res
+
+
+def cmd_probe(a):
+    size = os.path.getsize(a.file)
+    _, enc = open_text(a.file)
+    n = blank = maxlen = total_chars = long_lines = 0
+    levels, tmpl, tmpl_first = Counter(), Counter(), {}
+    first_ts = last_ts = None
+    for i, l in iter_lines(a.file):
+        n += 1
+        L = len(l)
+        total_chars += L + 1
+        maxlen = max(maxlen, L)
+        if not l.strip():
+            blank += 1
+            continue
+        long_lines += L > 1000
+        m = LEVEL_RE.search(l[:200])
+        if m:
+            lv = (m.group(1) or m.group(2)).upper()
+            levels[LEVEL_NORM.get(lv, lv)] += 1
+        t = TS_RE.search(l[:80])
+        if t:
+            first_ts = first_ts or t.group(0)
+            last_ts = t.group(0)
+        if len(tmpl) < 200000:
+            k = mask(l[:300])
+            tmpl[k] += 1
+            tmpl_first.setdefault(k, i)
+    print(f"{os.path.basename(a.file)}  {human(size)}  {n} satir  kodlama={enc}  ~{int(total_chars/3.5)} token")
+    if n:
+        print(f"satir uzunlugu: ort={total_chars//n} max={maxlen}  bos={blank}" + (f"  >1000 karakterlik satir={long_lines}" if long_lines else ""))
+    if n <= 3 and maxlen > 5000:
+        print("!! Tek/az satirli dev dosya (minify/serialize?). JSON ise dataview.py; degilse grep ile parca al.")
+    ext = os.path.splitext(a.file)[1].lower()
+    if ext in (".csv", ".tsv", ".json", ".jsonl", ".xml", ".yaml", ".yml", ".toml"):
+        print(f"Not: {ext} icin dataview.py daha verimli.")
+    hs = [h for h in (headings(a.file) if n < 200000 else []) if h[1] <= a.depth]
+    if hs:
+        print(f"\nBasliklar (satir no; boyut = sonraki basliga kadar; derinlik<={a.depth}):")
+        bounds = [h[0] for h in hs] + [n + 1]
+        avg = total_chars / max(n, 1)
+        for k, (ln, lv, t) in enumerate(hs[: a.max_outline]):
+            print(f"{'  '*(lv-1)}L{ln} {t[:90]}  (~{int((bounds[k+1]-ln)*avg/3.5)} tok)")
+        if len(hs) > a.max_outline:
+            print(f"... (+{len(hs)-a.max_outline}; --max-outline)")
+    if sum(levels.values()) > max(5, n * 0.2):
+        print("\nLog seviyeleri: " + ", ".join(f"{k}={v}" for k, v in levels.most_common()))
+        if first_ts:
+            print(f"Zaman araligi: {first_ts} .. {last_ts}")
+    if tmpl and n > 50:
+        uniq = len(tmpl)
+        print(f"\nFarkli satir sablonu: {uniq} (%{100*uniq//max(n-blank,1)} cesitlilik; dusukse `templates` cok tasarruf saglar)")
+        for k, c in tmpl.most_common(5):
+            if c > 1:
+                print(f"  x{c} (ilk L{tmpl_first[k]}): {k[:160]}")
+
+
+def cmd_lines(a):
+    x, y = (a.range.replace("-", ":").split(":") + [""])[:2]
+    s, e = int(x or 1), (int(y) if y else None)
+    out = []
+    for i, l in iter_lines(a.file):
+        if i < s:
+            continue
+        if e and i > e:
+            break
+        out.append(f"{i}\t{l}")
+    emit("\n".join(out), a.max_tokens)
+
+
+def cmd_head(a):
+    out = []
+    for i, l in iter_lines(a.file):
+        if i > a.n:
+            break
+        out.append(f"{i}\t{l}")
+    emit("\n".join(out), a.max_tokens)
+
+
+def cmd_tail(a):
+    dq = deque(maxlen=a.n)
+    for i, l in iter_lines(a.file):
+        dq.append(f"{i}\t{l}")
+    emit("\n".join(dq), a.max_tokens)
+
+
+def cmd_grep(a):
+    rx = re.compile(a.regex, 0 if a.case else re.I)
+    before = deque(maxlen=a.C) if a.C else deque(maxlen=0)
+    out, hits, after, last = [], 0, 0, 0
+    for i, l in iter_lines(a.file):
+        if rx.search(l):
+            hits += 1
+            if hits <= a.m:
+                if last and before and int(before[0].split("-", 1)[0]) > last + 1:
+                    out.append("--")
+                out.extend(before)
+                before.clear()
+                out.append(f"{i}:\t{l[:a.width]}")
+                last, after = i, a.C
+            continue
+        if after and hits <= a.m:
+            out.append(f"{i}-\t{l[:a.width]}")
+            last, after = i, after - 1
+        elif a.C:
+            before.append(f"{i}-\t{l[:a.width]}")
+    emit("\n".join(out) + f"\n[toplam {hits} eslesme" + (f"; ilk {a.m} gosterildi, -m ile artir" if hits > a.m else "") + "]", a.max_tokens)
+
+
+def cmd_templates(a):
+    lvl = re.compile(rf"\b({a.level})\b", re.I) if a.level else None
+    cnt, first, ex = Counter(), {}, {}
+    total = 0
+    for i, l in iter_lines(a.file):
+        if not l.strip() or (lvl and not lvl.search(l)):
+            continue
+        total += 1
+        k = mask(l[:400])
+        cnt[k] += 1
+        if k not in first:
+            first[k], ex[k] = i, l[:400]
+    out = [f"{total} satir -> {len(cnt)} sablon" + (f" (filtre: {a.level})" if a.level else "") + "  [x adet, ilk satir no, ornek]"]
+    for k, c in cnt.most_common(a.top):
+        out.append(f"x{c:<6} L{first[k]:<7} {ex[k][:a.width]}")
+    if len(cnt) > a.top:
+        rest = sum(c for _, c in cnt.most_common()[a.top:])
+        out.append(f"... +{len(cnt)-a.top} sablon ({rest} satir); --top ile artir")
+    if a.rare:
+        out.append("\nEn nadir sablonlar (anomali adayi):")
+        for k, c in sorted(cnt.items(), key=lambda kv: kv[1])[: a.rare]:
+            out.append(f"x{c:<6} L{first[k]:<7} {ex[k][:a.width]}")
+    emit("\n".join(out), a.max_tokens)
+
+
+def cmd_section(a):
+    rx = re.compile(a.regex, re.I)
+    hs = headings(a.file)
+    tgt = next(((ln, lv) for ln, lv, t in hs if rx.search(t)), None)
+    if not tgt:
+        sys.exit("Baslik bulunamadi; probe ile basliklara bak.")
+    end = next((ln for ln, lv, t in hs if ln > tgt[0] and lv <= tgt[1]), None)
+    out, last = [], tgt[0]
+    for i, l in iter_lines(a.file):
+        if i < tgt[0]:
+            continue
+        if end and i >= end:
+            break
+        out.append(l)
+        last = i
+    emit(f"[L{tgt[0]}-{last}]\n" + "\n".join(out), a.max_tokens)
+
+
+def cmd_strings(a):
+    with open(a.file, "rb") as f:
+        b = f.read(64 * 1024 * 1024)
+    runs = OrderedDict()
+    for m in re.finditer(rb"[\x20-\x7e\xc0-\xff\t]{%d,}" % a.min, b):
+        s = m.group().decode("cp1254", "replace").strip()
+        if s:
+            runs.setdefault(s, None)
+    for m in re.finditer(rb"(?:[\x20-\x7e\xc0-\xff\t]\x00){%d,}" % a.min, b):
+        s = m.group().decode("utf-16-le", "replace").strip()
+        if s:
+            runs.setdefault(s, None)
+    emit("\n".join(runs), a.max_tokens, hint="--min artir veya grep ile filtrele")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = ap.add_subparsers(dest="cmd", required=True)
+
+    def P(name, fn):
+        p = sp.add_parser(name); p.add_argument("file"); add_common_args(p); p.set_defaults(f=fn)
+        return p
+    p = P("probe", cmd_probe); p.add_argument("--depth", type=int, default=3); p.add_argument("--max-outline", type=int, default=60)
+    p = P("lines", cmd_lines); p.add_argument("range")
+    p = P("head", cmd_head); p.add_argument("-n", type=int, default=40)
+    p = P("tail", cmd_tail); p.add_argument("-n", type=int, default=40)
+    p = P("grep", cmd_grep); p.add_argument("regex"); p.add_argument("-C", type=int, default=0)
+    p.add_argument("-m", type=int, default=50); p.add_argument("--case", action="store_true"); p.add_argument("--width", type=int, default=400)
+    p = P("templates", cmd_templates); p.add_argument("--level"); p.add_argument("--top", type=int, default=30)
+    p.add_argument("--rare", type=int, default=0); p.add_argument("--width", type=int, default=220)
+    p = P("section", cmd_section); p.add_argument("regex")
+    p = P("strings", cmd_strings); p.add_argument("--min", type=int, default=6)
+    a = ap.parse_args()
+    a.f(a)
+
+
+if __name__ == "__main__":
+    main()

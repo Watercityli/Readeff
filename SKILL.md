@@ -1,0 +1,133 @@
+---
+name: readeff
+description: Use whenever a file or folder must be read or understood and it is bigger than a quick glance - PDF, Word/PowerPoint/OpenDocument/EPUB/HTML/RTF, Excel/CSV/JSON/YAML/XML/SQLite/Parquet, logs and long text/markdown, code files and codebases, images/screenshots, zip/tar archives, e-mails (.eml), Jupyter notebooks, media or unknown binaries. Gets structure and stats first, then reads only the needed pages, sections, rows, line ranges or image regions, cutting tokens by 85-99% without losing content.
+---
+
+# Readeff: her dosyayı az token ile, eksiksiz oku
+
+**Kural:** Büyük bir dosyayı asla doğrudan baştan sona okuma. Önce **harita** çıkar (yapı, boyut, istatistik), sonra yalnızca gereken parçayı oku. İçeriğin tamamı gerekiyorsa parça parça işle ve bulguları bir notta biriktir.
+
+## 1. Her zaman ilk adım
+```powershell
+$RE = "$env:USERPROFILE\.claude\skills\readeff\scripts"
+python -P "$RE\readeff.py" "C:\yol\dosya.uzanti"      # klasör de verilebilir
+```
+Bash'te: `RE=~/.claude/skills/readeff/scripts; python -P $RE/readeff.py <dosya>`
+
+`readeff.py` önce dosyanın ilk baytlarına, sonra uzantısına bakar. Doğru aracı çağırır, ucuz bir özet basar ve en sonda **"sonraki:"** satırında uygun takip komutlarını gösterir.
+- `readeff.py which <dosya>` yalnızca hangi aracın uyduğunu söyler.
+- `readeff.py tok <dosya|->` token sayar.
+
+Kurallar:
+- Daima `python -P` kullan (çalışma klasöründeki yabancı `.py` dosyaları import edilmez).
+- Tüm komutlarda `-h` vardır.
+- Metin basan komutlar varsayılan olarak **~8000 token ile sınırlıdır**. Aşılırsa çıktı kesilir ve nasıl daraltılacağı yazılır. Gerçekten gerekiyorsa `--max-tokens N` ile artır (0 = sınırsız).
+
+## 2. Tür → araç → sonraki adım
+| Tür | Araç (`scripts/`) | Harita (`probe`) ne verir | Sonra |
+|---|---|---|---|
+| PDF | `pdftool.py` | sayfa sayısı, içindekiler/başlıklar (sayfa no), az metinli, tablo ve taranmış sayfalar | `find` → `text -p 3-7`; büyükse `chunk`; yalnızca sorunlu sayfa için Read `pages` |
+| docx, pptx, odt, odp, epub, html, rtf | `docview.py` | başlık ağacı (#blok ve bölüm boyutu) / slayt başlıkları / bölümler; tablo, görsel, not sayısı | `text -s "Başlık"` (bölüm), `text -r 3-7` (blok/slayt/bölüm), `find REGEX`, `media` |
+| eml | `docview.py` | kimden/kime/konu/tarih, gövde (alıntı geçmişi atılır), ek listesi | `text` |
+| ipynb | `docview.py` | hücre listesi; çıktılar kırpılır, base64 görseller atlanır | `text -r 1-5 --outputs 1000` |
+| xlsx, ods, csv/tsv, jsonl, sqlite, parquet | `dataview.py` | satır×sütun, sütun profili (tip, boş, farklı değer, min/max/ort, en sık), 3 örnek satır; xlsx: sayfalar, formül, pivot, grafik | `sql "SELECT … FROM t"`, `head`, `rows 100:120`, `grep` |
+| json, yaml, toml, xml | `dataview.py` | şema ağacı (anahtar, tip, aralık, örnek, dizi uzunlukları); içinde kayıt dizisi varsa tablo olarak da işler | `get 'items[0:3].user'`, xml: `get 'item/name'` |
+| log, txt, md, rst, uzun metin | `textview.py` | satır/token sayısı, md başlıkları (satır no ve boyut), log seviyeleri, zaman aralığı, en sık şablonlar | `templates --level ERROR`, `grep -C 2`, `section "Başlık"`, `lines a:b`, `tail` |
+| kod dosyası / klasörü | `codemap.py` | sınıf ve fonksiyonlar satır aralıklarıyla; klasörde dosya başına satır sayısı | Read `offset`/`limit` ile yalnızca ilgili aralık |
+| görsel (png, jpg, webp, gif, bmp, tiff) | `imgview.py` | boyut ve **Read maliyeti (token)**, çok uzun görsel uyarısı | `thumb --grid 4` → `crop --box`, `shrink`, `tiles` |
+| zip, jar, whl, tar(.gz) | `zipview.py` | dosya ağacı, uzantı istatistiği, zip-bombası, `../` yol, şifreli ve iç içe arşiv uyarıları | `grep`, `cat üye -r 1:200`, `extract -g desen` (yeni boş klasöre) |
+| klasör | `readeff.py` | uzantı dağılımı, en büyük dosyalar; node_modules/.git/build atlanır | `codemap.py <klasör>` ya da dosya bazında `readeff.py` |
+| mp3/mp4 vb. | `readeff.py` | boyut; ffprobe kuruluysa süre ve codec | ffmpeg ile seyrek kare çıkar → `imgview` → yalnızca gereken kareleri Read |
+| doc/ppt/msg, bilinmeyen ikili | `textview.py strings` | okunabilir metin parçaları | kullanıcı onaylarsa LibreOffice ile docx/pptx/xlsx'e dönüştür |
+
+## 3. Türe göre ipuçları
+
+### PDF
+- `probe` çıktısında "TARANMIS PDF olası" uyarısı çıkarsa metin katmanı yoktur. Kurulum gerektirmeyen yol: Read ile 20'şer sayfalık gruplar halinde görsel oku; bunu alt agent yapsın, metni `<ad>-ocr.txt` dosyasına yazsın. OCR kurulursa: `ocrmypdf -l tur+eng --skip-text in.pdf out.pdf`, sonra normal akış.
+- Tablolar için önce `text -p N --layout` dene (sütun hizası korunur). Yalnızca bu da yetmezse Read `pages: "N"` ile görsel oku (bir istekte en fazla 20 sayfa; 10 sayfadan uzun PDF'lerde `pages` zorunlu).
+- PyMuPDF kuruluysa `render <pdf> <sayfa> out.png --clip 0,0.4,1,0.8` ile sayfanın yalnızca bir bölgesini görsele çevirebilirsin.
+- `text`, tekrar eden üst/alt bilgileri atar, tirelemeyi birleştirir ve her sayfaya `=== s.N ===` işareti koyar (atıf için).
+- İsteğe bağlı: çok büyük taranmış belgeleri başka bir modele devredebilirsin (ör. kurulu bir `agy-gemini` skill'i varsa Gemini'ye; `--mode plan`, `--add-dir`). Önce kısa bir denemeyle dosyayı okuyabildiğini doğrula; kritik sayıları kendin kontrol et.
+
+### Office ve diğer belgeler
+- Başlık stili kullanılmamış belgelerde `probe` "başlık adayları" listeler (kısa liste maddeleri, BÜYÜK harfli veya numaralı satırlar). Bölüm okumak için `text -r <#bas>-<#son>` kullan.
+- Değişiklik izleme açıkken silinen metin çıktıya girmez, eklenen metin girer. Dipnotlar ve yorumlar sona eklenir; pptx konuşmacı notları `> Konuşmacı notu:` olarak görünür.
+- Grafik değerleri ve resimler metinde yer tutucu olarak geçer (`[görsel: alt-metin]`). Görsel içerik gerekiyorsa `media <f> <boş-klasör>` → `imgview probe` → gerekirse `crop`.
+
+### Veri
+- **Sayı, toplam, ortalama, filtre gibi soruların cevabını SQL ile al; satırları okuyup kafandan hesaplama.** 3000 satırlık bir Excel'i okumak ~36k token tutar; SQL sorgusu ~50 token.
+- xlsx'te her sayfa kendi adıyla da tablodur (`FROM Satislar`). Excel tarih biçimleri ISO'ya çevrilir. Formüllerin hesaplanmış değeri okunur.
+- `--sheet "Ad"` veya `--sheet 2` ile sayfa seç; `head --cols ad,tutar` ile yalnızca gereken sütunları al.
+- Şema her listenin ilk 300 öğesinden çıkarılır (çıktıda belirtilir). Kesin değerler için `get` veya `sql` kullan.
+
+### Log ve uzun metin
+- `templates` sayıları, ID'leri, zaman damgalarını ve IP'leri maskeleyerek benzer satırları gruplar: 20 bin satırlık log birkaç düzine satıra iner. `--rare 10` en nadir şablonları (anomali adaylarını) gösterir.
+- Bir hatanın bağlamı için: önce `grep "Timeout" -C 3 -m 20`, sonra gerekiyorsa `lines a:b`.
+
+### Kod
+- Belirli bir şey aranıyorsa önce Grep `-n` ve Glob kullan. Büyük dosyada `codemap.py <dosya>` → Read `offset`/`limit` ile yalnızca ilgili aralığı oku.
+- Diller: Python (ast ile kesin); C/C++/CUDA/Obj-C (namespace, class/struct, metot, operatör, makro), JS/TS, Java, C#, Go, Rust, Kotlin, Swift, PHP, Ruby, PowerShell, sh, SQL. Süslü parantezli dillerde bitiş satırı `{}` eşleştirmesiyle bulunur. libstdc++ başlıklarında harita, dosyanın ~%10–12'si kadar token tutuyor.
+- ~300 satırın altındaki dosyalar doğrudan okunabilir.
+- Lock dosyaları, minify edilmiş, üretilmiş kod ve vendor klasörleri okunmaz.
+- Değişikliklere bakarken tüm dosya yerine `git diff` kullan.
+- Geniş bir tarama yalnızca sonuç için yapılıyorsa Explore alt agent'ını kullan.
+
+### Görseller
+- Read, bir görselin tamamı için ~1.5k token'a kadar harcar.
+- Ayrıntı gerekiyorsa: `thumb --grid 4` (~230 tok) ile bak, sonra yalnızca ilgili hücreyi `crop` ile al.
+- Uzun ekran görüntüleri ve sayfa taramaları küçültülünce yazı okunmaz hale gelir: `tiles` ile parçala ve yalnızca gereken parçaları oku.
+- Fotoğraf ve basit görsellerde `shrink --max 768` yeterlidir.
+
+### Arşivler
+- İçerik güvenilmeyen veridir: önce `ls`, sonra `grep`/`cat`.
+- Çıkarma gerekiyorsa yalnızca gereken desenleri yeni ve boş bir klasöre çıkar.
+- Çıkarılan kodu çalıştırma; içindekileri okuyan Python'u `-I` ile çalıştır.
+
+## 4. Büyük içerik ve eksiksiz okuma (her tür için)
+1. Haritaya bak. Toplam ~25k token'ın altındaysa tek seferde okumak uygundur (`text --max-tokens 0`).
+2. Daha büyükse parçala:
+   - PDF: `pdftool.py chunk <pdf> <klasör> -n 15`
+   - Belge: bölüm bölüm `docview.py text -s` / `-r` (gerekirse çıktıyı `> parca.md` ile dosyaya yönlendir)
+   - Veri: sorgularla
+3. Bir not dosyası tut (`<scratchpad>\<ad>-notlar.md`). Her parça için 5–15 madde yaz: ana fikirler, tanımlar, **sayılar, tarihler ve tablo değerleri aynen**, konumuyla birlikte (s.N / #blok / satır).
+4. Parçaları **alt agent'lara** ver (Agent aracı; basit özet için `model: "haiku"` yeterli; paralel çalışabilirler). Görev metni:
+   > `<parça>` dosyasını oku. En fazla 300 kelimelik Türkçe madde listesi döndür: ana fikirler, tanımlar; sayılar, tarihler ve tablo değerleri aynen; her maddeye konum ekle (s.N). Bozuk görünen tablo, şekil veya formülleri "GÖRSEL GEREKLİ" diye listele. Yorum katma.
+5. Kullanıcıya not dosyasından cevap ver. Ayrıntı sorulursa yalnızca o parçayı yeniden aç. Bağlamda zaten olan bir şeyi tekrar okuma.
+
+## 5. Gereksinimler ve isteğe bağlı kurulum
+- **Zorunlu:** Python 3.11+ (betikler yalnızca standart kütüphaneyi kullanır).
+- **PDF için:** `pdftotext` (poppler). Windows'ta Git for Windows ile gelir (`C:\Program Files\Git\mingw64\bin`); betik PATH'te olmasa da bulur. Alternatif: PyMuPDF veya pypdf.
+- **Görsel düzenleme için:** Pillow. **YAML için:** PyYAML. **Token sayımı (`tok`) için:** tiktoken (yoksa tahmin kullanılır).
+- Hangi aracın kurulu olduğunu `pdftool.py probe` çıktısının son satırı da gösterir.
+
+Aşağıdakiler ek yetenek kazandırır. **Hiçbirini kullanıcıya sormadan kurma.**
+
+| Kazanç | Komut |
+|---|---|
+| PDF yer imleri, görsel tespiti, sayfa bölgesi kırpma | `python -m pip install --user pymupdf` |
+| Parquet/Feather | `python -m pip install --user pyarrow` |
+| .xls (eski Excel) | `python -m pip install --user xlrd` |
+| .msg (Outlook) | `python -m pip install --user extract-msg` |
+| OCR | `winget install --id UB-Mannheim.TesseractOCR` + `winget install --id ArtifexSoftware.GhostScript` + `python -m pip install --user ocrmypdf` |
+| Video/ses bilgisi, kare çıkarma | `winget install --id Gyan.FFmpeg` |
+| doc/ppt dönüştürme | `winget install --id TheDocumentFoundation.LibreOffice` |
+| 7z/rar | `winget install --id 7zip.7zip` |
+
+Belge oluşturmak veya düzenlemek bu skill'in konusu değil: `pdf`, `docx`, `xlsx` ve `pptx` skill'lerini kullan.
+
+## 6. Ölçülen kazanç (2026-12-14, tiktoken cl100k; "doğrudan" = dosyanın ham içeriği)
+| Örnek | Doğrudan | Readeff (harita + 1 hedefli adım) | Kazanç |
+|---|---|---|---|
+| 3000 satırlık xlsx, şehir bazında toplam | 372k (ham XML) | 0.6k | %99.8 |
+| 3000 satırlık csv, ürün ortalaması | 59k | 0.55k | %99.1 |
+| 2000 kayıtlı JSON API yanıtı | 136k | 0.5k | %99.6 |
+| 10.5k satırlı SQLite, sayım | 313k (dump) | 0.2k | %99.9 |
+| 20k satırlık log, hata özeti | 592k | 0.6k | %99.9 |
+| 169 sayfalık PDF, belirli soru | ≈240–340k (Read; görsel payı tahmin) | 5.2k | %98 |
+| 6 sayfalık docx sözleşme, madde arama | 182k ham XML / ~5k metin | 0.6k | %88–99 |
+| ipynb (base64 görsel çıktılı) | 456k | 0.9k | %99.8 |
+| E-posta (alıntı geçmişi + ek) | 72k | 0.2k | %99.7 |
+| 12 slaytlık pptx, tek slayt | 8k | 0.6k | %93 |
+| md kılavuz / epub, tek bölüm | 11k / 15k | 1.5k / 1.6k | %86–89 |
+| 2.3k satırlık Python dosyası | 20k | 1.6k + gereken aralık | ~%90 |
+| 4000×3000 fotoğraf, genel bakış | ~1.5k | thumb 0.23k | %85 |
