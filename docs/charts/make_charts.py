@@ -29,7 +29,7 @@ TXT = {
         cats3=["12 JS", "6 Python", "3 C++ h"], k3=["Read × N", "cat -n", "cat"],
         t4="İçerik kaybı", s4="verify: bağımsız ham çıkarımla kelime kelime",
         hero="0", hero_sub="kayıp kelime", big="1.43 M ham kelime kontrol edildi",
-        rows=["PDF · HTML · DOCX · PPTX · XLSX", "EPUB · EML · IPYNB · CSV · log", "23 test · Ubuntu + Windows CI"]),
+        rows=["PDF · HTML · DOCX · PPTX · XLSX", "EPUB · EML · IPYNB · CSV · log", "28 test · Ubuntu + Windows CI"]),
     "en": dict(
         t1="Tokens spent", s1="thousands · shorter is better", direct="Direct Read", re="Readeff",
         cats1=["PDF 169 p.", "DOCX", "Excel 3k", "C++ header"],
@@ -39,7 +39,7 @@ TXT = {
         cats3=["12 JS", "6 Python", "3 C++ h"], k3=["Read × N", "cat -n", "cat"],
         t4="Content lost", s4="verify: word by word vs an independent raw extraction",
         hero="0", hero_sub="missing words", big="1.43 M raw words checked",
-        rows=["PDF · HTML · DOCX · PPTX · XLSX", "EPUB · EML · IPYNB · CSV · log", "23 tests · Ubuntu + Windows CI"]),
+        rows=["PDF · HTML · DOCX · PPTX · XLSX", "EPUB · EML · IPYNB · CSV · log", "28 tests · Ubuntu + Windows CI"]),
 }
 
 TOKENS = [(74.9, 2.9), (95.1, 3.4), (97.6, 0.7), (32.2, 3.0)]

@@ -73,7 +73,7 @@ Küçük dosyada harita çıkarmanın anlamı yoktur; asıl kazanç tek çağrı
 
 | Koruma | Ne yapar |
 |---|---|
-| `readeff.py verify <dosya>` | Readeff çıktısını **bağımsız bir ham çıkarımla** kelime kelime karşılaştırır ve eksik kelimeyi bağlamıyla gösterir. Kayıp yoksa çıkış kodu 0, varsa 1 olur. |
+| `readeff.py verify <dosya>` | Readeff çıktısını **bağımsız bir ham çıkarımla** kelime kelime karşılaştırır ve eksik kelimeyi bağlamıyla gösterir. Kayıp yoksa çıkış kodu 0, varsa 1 olur. RTF için ayrı bir okuyucu, JSON/YAML/TOML/XML için bağımsız parse, SQLite için hücre hücre karşılaştırma ve satır sayısı, PDF için ikinci bir çıkarıcıyla sayfa sayfa çapraz kontrol kullanır. |
 | Kapsama defteri | Bir parça yalnızca **eksiksiz basıldıysa** "okundu" sayılır. `readeff.py coverage <dosya>` okunmayan sayfa, satır ya da blok aralıklarını listeler. |
 | Kesme uyarısı | Çıktı token sınırını aşarsa sona `KESILDI … GOSTERILMEDI` yazılır ve o çıktı okundu sayılmaz. |
 | Sessiz atma yok | PDF'te her sayfada tekrar eden üst/alt bilgi bir kez listelenir, sayfa numaraları sayfa başlığında kalır. Notebook çıktısı kısaltılırsa kaç karakter kaldığı yazılır. |
@@ -88,7 +88,9 @@ Gerçek dosyalarda `verify` sonucu, ham kelimelerin bulunma oranı:
 | Jupyter notebook | 12,093 | ✅ %100 |
 | DOCX sözleşme | 2,755 | ✅ %100 |
 | Excel 3000 satır | 9000 sayı + 3000 tarih | ✅ %100 |
-| PPTX, EPUB, EML, CSV, JSONL, log, Markdown | — | ✅ %100 |
+| SQLite (2 tablo, 10.5k satır) | 71,500 | ✅ %100 |
+| JSON API yanıtı | 30,008 | ✅ %100 |
+| PPTX, EPUB, EML, CSV, JSONL, YAML, log, Markdown | — | ✅ %100 |
 
 ## Desteklenen dosya türleri
 
@@ -119,9 +121,9 @@ git clone https://github.com/Watercityli/Readeff "$env:USERPROFILE\.claude\skill
 git clone https://github.com/Watercityli/Readeff ~/.claude/skills/readeff
 ```
 
-Claude Code yeniden başlatıldığında skill otomatik olarak listelenir.
+Claude Code yeniden başlatıldığında skill otomatik olarak listelenir. Güncellemek için skill klasöründe `git pull` yeterli.
 
-**İsteğe bağlı Read koruması:** Büyük bir dosyayı offset/limit vermeden doğrudan okumaya kalkan `Read` çağrısını durdurur ve yerine uygun readeff komutunu önerir. Eşikler: metin için 48 KB, PDF için 200 KB; Office ve arşiv dosyaları her zaman.
+**İsteğe bağlı Read hook'ları:** Büyük bir dosyayı offset/limit vermeden doğrudan okumaya kalkan `Read` çağrısını durdurur ve yerine uygun readeff komutunu önerir. Ayrıca `Read`'in gösterdiği satır ve sayfaları kapsama defterine işler. Eşikler: metin için 48 KB, PDF için 200 KB; Office ve arşiv dosyaları her zaman.
 
 ```powershell
 python -P "$env:USERPROFILE\.claude\skills\readeff\scripts\readeff.py" install-hook   # kaldır: --uninstall

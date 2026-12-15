@@ -11,7 +11,12 @@ Raw side (deliberately simple, different code path):
   epub/html/xhtml          every text node outside <script>/<style> (+ img alt)
   eml                      every text part (forwarded messages, quoted history, text attachments) + file names
   ipynb                    every cell source and every text output
-  pdf                      pdftotext of all pages (readeff side: cleaned pages)
+  pdf                      pdftotext of all pages (readeff side: cleaned pages), cross-checked with a second
+                           extractor: PyMuPDF / pypdf if installed, else `pdftotext -raw` (other text assembly)
+  rtf                      own character-level RTF reader (not docview's)
+  json/yaml/toml           every key and scalar of an independent parse vs `dataview.py get <f> ""`
+  xml                      every text node and attribute value vs `dataview.py get` of all elements
+  sqlite                   every cell of every table (sqlite3) vs `dataview.py sql "SELECT * FROM t"`, row counts
   csv/tsv/jsonl            raw text / every scalar
   text/code/log/md         `lines` is byte-identical; line counts are compared
 Words are compared as a multiset (case-folded, NFKC). Exit 0 = nothing missing, 1 = something missing.
@@ -204,16 +209,142 @@ def raw_ipynb(path):
     return "\n".join(out)
 
 
-def scalars(obj, out):
+def scalars(obj, out, keys=False):
     if isinstance(obj, dict):
-        for v in obj.values():
-            scalars(v, out)
+        for k, v in obj.items():
+            if keys:
+                out.append(str(k))
+            scalars(v, out, keys)
     elif isinstance(obj, list):
         for v in obj:
-            scalars(v, out)
+            scalars(v, out, keys)
     elif obj is not None:
         out.append(str(obj))
     return out
+
+
+def raw_tree(f, ext):
+    text = read_text(f)
+    if ext in (".yaml", ".yml"):
+        import yaml
+        return list(yaml.safe_load_all(text))
+    if ext == ".toml":
+        import tomllib
+        return tomllib.loads(text)
+    if ext == ".jsonc":
+        text = re.sub(r"^\s*//.*$", "", text, flags=re.M)
+    return json.loads(text)
+
+
+def raw_rtf(f):
+    """Own, character-level RTF reader: text outside ignorable destinations, \\'hh and \\uN decoded."""
+    with open(f, "rb") as fh:
+        s = fh.read().decode("latin-1")
+    m = re.search(r"\\ansicpg(\d+)", s)
+    cp = f"cp{m.group(1)}" if m else "cp1252"
+    skip_dest = {"fonttbl", "colortbl", "stylesheet", "listtable", "listoverridetable", "rsidtbl", "generator",
+                 "pict", "themedata", "colorschememapping", "datastore", "latentstyles", "xmlnstbl", "mmathPr",
+                 "fldinst", "objdata", "info", "pgdsctbl", "revtbl", "filetbl", "wgrffmtfilter", "defchp", "defpap"}
+    out, stack, skip, i, n, uc, pending_skip = [], [], False, 0, len(s), 1, 0
+    first_in_group = False
+    while i < n:
+        c = s[i]
+        if c == "{":
+            stack.append((skip, uc)); first_in_group = True; i += 1; continue
+        if c == "}":
+            skip, uc = stack.pop() if stack else (False, 1); first_in_group = False; i += 1; continue
+        if c == "\\":
+            if i + 1 < n and s[i + 1] in "\\{}":
+                if not skip and pending_skip == 0:
+                    out.append(s[i + 1])
+                elif pending_skip:
+                    pending_skip -= 1
+                i += 2; first_in_group = False; continue
+            if i + 1 < n and s[i + 1] == "*":
+                skip = True; i += 2; continue
+            if i + 1 < n and s[i + 1] == "'":
+                if not skip:
+                    if pending_skip:
+                        pending_skip -= 1
+                    else:
+                        out.append(bytes([int(s[i + 2:i + 4], 16)]).decode(cp, "replace"))
+                i += 4; first_in_group = False; continue
+            m = re.match(r"\\([a-zA-Z]+)(-?\d+)? ?", s[i:])
+            if not m:
+                i += 2; continue
+            word, arg = m.group(1), m.group(2)
+            i += m.end()
+            if first_in_group and word in skip_dest:
+                skip = True
+            first_in_group = False
+            if skip:
+                continue
+            if word == "uc":
+                uc = int(arg or 1)
+            elif word == "u":
+                out.append(chr(int(arg) % 65536)); pending_skip = uc
+            elif word in ("par", "line", "sect", "page", "cell", "row", "tab"):
+                out.append("\n")
+            continue
+        first_in_group = False
+        if c in "\r\n":
+            i += 1; continue
+        if not skip:
+            if pending_skip:
+                pending_skip -= 1
+            else:
+                out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def dv(*args):
+    """dataview output through its CLI (separate process, no cap)."""
+    import subprocess
+    env = {**os.environ, "READEFF_NO_LEDGER": "1", "PYTHONIOENCODING": "utf-8"}
+    r = subprocess.run([sys.executable, "-P", os.path.join(HERE, "dataview.py"), args[0], args[1], *args[2:],
+                        "--max-tokens", "0"], capture_output=True, env=env)
+    return r.stdout.decode("utf-8", "replace")
+
+
+def verify_sqlite(f, show):
+    import sqlite3
+    con = sqlite3.connect(f"file:{os.path.abspath(f)}?mode=ro", uri=True)
+    tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+    ok = True
+    for t in tables:
+        rows = con.execute(f'SELECT * FROM "{t}"').fetchall()
+        raw = "\n".join(" ".join("" if v is None else (v.hex() if isinstance(v, bytes) else str(v)) for v in r) for r in rows)
+        ours = dv("sql", f, f'SELECT * FROM "{t}"', "--limit", "1000000000")
+        m = re.search(r"\[(\d+) satir", ours)
+        shown = int(m.group(1)) if m else -1
+        print(f"tablo {t}: {len(rows)} satir (readeff {shown})")
+        ok &= compare(raw, ours, show) and shown == len(rows)
+    return ok
+
+
+def pdf_second_extractor(f):
+    """A second, independent text extraction of the whole PDF: (name, pages) or (None, None)."""
+    try:
+        import fitz
+        with fitz.open(f) as d:
+            return "PyMuPDF", [pg.get_text() for pg in d]
+    except ImportError:
+        pass
+    try:
+        import pypdf
+        return "pypdf", [(pg.extract_text() or "") for pg in pypdf.PdfReader(f).pages]
+    except ImportError:
+        pass
+    import subprocess, pdftool
+    exe = pdftool.find_pdftotext()
+    if exe:
+        r = subprocess.run([exe, "-raw", "-enc", "UTF-8", f, "-"], capture_output=True)
+        pages = r.stdout.decode("utf-8", "replace").split("\f")
+        if pages and not pages[-1].strip():
+            pages = pages[:-1]
+        return "pdftotext -raw", pages
+    return None, None
 
 
 # ------------------------------------------------------------------ readeff side
@@ -306,6 +437,25 @@ def verify(f, show=30):
             ok = False
         else:
             print("   atilan kelimelerin her biri ciktida en az bir kez var (yalnizca tekrarlar atildi)")
+        name, second = pdf_second_extractor(f)
+        if second:
+            print(f"3) ikinci cikarici ({name}) ile capraz kontrol, sayfa basina harf/rakam sayimi (bosluktan bagimsiz):")
+            from collections import Counter
+            chars = lambda t: Counter(ch for ch in unicodedata.normalize("NFKC", t).casefold() if ch.isalnum())  # noqa: E731
+            listed_c = chars("\n".join(listed))
+            bad = []
+            for i, (p, q) in enumerate(zip(pages, second), 1):
+                have = chars(pdftool.page_head(i, p, drop, exm) + pdftool.clean(p, drop)) + listed_c
+                miss = sum((chars(q) - have).values())
+                if miss > max(20, 0.02 * sum(chars(q).values())):
+                    bad.append((i, miss))
+            if len(second) != len(pages):
+                print(f"   !! sayfa sayisi farkli: {name} {len(second)} / pdftotext {len(pages)}")
+            if bad:
+                print(f"   !! {name} bu sayfalarda daha fazla metin buldu (sayfa, eksik karakter): {bad[:15]}")
+                ok = False
+            else:
+                print(f"   {len(pages)} sayfanin hepsinde {name} metni readeff ciktisinda var")
         return ok
     if ext in (".xlsx", ".xlsm", ".xltx"):
         raw, nums = raw_xlsx(zipfile.ZipFile(f))
@@ -330,8 +480,7 @@ def verify(f, show=30):
     if ext == ".ipynb":
         return compare(raw_ipynb(f), ours_doc(f), show)
     if ext == ".rtf":
-        print("RTF icin bagimsiz ham cikarici yok; docview tek okuyucu. LibreOffice varsa docx'e cevirip verify et.")
-        return True
+        return compare(raw_rtf(f), ours_doc(f), show)
     if ext in (".csv", ".tsv", ".jsonl", ".ndjson", ".ods"):
         if ext == ".ods":
             raw = raw_odf(zipfile.ZipFile(f))
@@ -340,9 +489,19 @@ def verify(f, show=30):
         else:
             raw = read_text(f)
         return compare(raw, ours_tab_all(f)[0], show)
-    if ext in (".json", ".geojson", ".yaml", ".yml", ".toml", ".xml", ".sqlite", ".db"):
-        print("agac/veritabani: `dataview.py get` / `sql` degerleri birebir dondurur; probe yalnizca semadir.")
-        return True
+    if head[:16] == b"SQLite format 3\x00" or (ext in (".sqlite", ".db", ".sqlite3") and head[:6] == b"SQLite"):
+        return verify_sqlite(f, show)
+    if ext in (".json", ".geojson", ".yaml", ".yml", ".toml", ".har", ".jsonc", ".webmanifest"):
+        raw = " ".join(scalars(raw_tree(f, ext), [], keys=True))
+        print("agac: bagimsiz parse (tum anahtar + deger) ile `dataview.py get <f> \"\"` karsilastiriliyor; probe yalnizca semadir.")
+        return compare(raw, dv("get", f, "", "--limit", "1000000000"), show)
+    if ext == ".xml" or head[:5] == b"<?xml":
+        import xml.etree.ElementTree as ET
+        root = ET.parse(f).getroot()
+        raw = " ".join([t for t in root.itertext()] + [v for el in root.iter() for v in el.attrib.values()])
+        ours = dv("get", f, ".", "--width", "0") + "\n" + dv("get", f, "*", "--width", "0", "--limit", "1000000000")
+        print("xml: tum metin dugumleri + oznitelik degerleri ile `dataview.py get` karsilastiriliyor.")
+        return compare(raw, ours, show)
     import textview
     n = sum(1 for _ in textview.iter_lines(f))
     with open(f, "rb") as fh:

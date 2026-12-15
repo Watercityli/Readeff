@@ -48,11 +48,18 @@ def est_tokens(s):
     return int(len(s) / 3.5)
 
 
-def extract_pages(pdf, layout=False):
+SPACED = re.compile(r"(?:\b\w ){5,}\w\b")      # "s t a t i c" : letter-spaced text from code listings
+
+
+def spaced_pages(pages):
+    return [i for i, p in enumerate(pages, 1) if len(SPACED.findall(p)) >= 2]
+
+
+def extract_pages(pdf, layout=False, raw_order=False):
     """Return list of page texts (index 0 = page 1)."""
     exe = find_pdftotext()
     if exe:
-        cmd = [exe, "-enc", "UTF-8"] + (["-layout"] if layout else []) + [pdf, "-"]
+        cmd = [exe, "-enc", "UTF-8"] + (["-layout"] if layout else []) + (["-raw"] if raw_order else []) + [pdf, "-"]
         r = subprocess.run(cmd, capture_output=True)
         if r.returncode != 0 and not r.stdout:
             sys.exit("pdftotext hata: " + r.stderr.decode("utf-8", "replace")[:500])
@@ -294,6 +301,9 @@ def cmd_probe(a):
     tp = toc_pages(pages)
     if tp:
         print(f"Basili icindekiler sayfalari: {compress(tp)}  (gerekirse: text -p {compress(tp)})")
+    sp = spaced_pages(pages)
+    if sp:
+        print(f"Harf aralikli metin (kod ornekleri vb.; 's t a t i c'): {compress(sp)}  -> bu sayfalari `text -p N --raw-order` ile oku")
     toc, src = outline(a.pdf)
     if toc:
         shown = [(l, t, p) for l, t, p in toc if l <= a.depth]
@@ -314,7 +324,7 @@ def cmd_probe(a):
 
 
 def cmd_text(a):
-    pages = extract_pages(a.pdf, layout=a.layout)
+    pages = extract_pages(a.pdf, layout=a.layout, raw_order=a.raw_order)
     drop = frozenset() if a.raw else repeated_lines(pages)
     sel = parse_range(a.pages, len(pages))
     tables = pdf_tables(a.pdf, sel) if a.tables else {}
@@ -480,7 +490,7 @@ def main():
     p.add_argument("--depth", type=int, default=2); p.add_argument("--max-toc", type=int, default=60)
     p.set_defaults(f=cmd_probe)
     p = sp.add_parser("text"); p.add_argument("pdf"); p.add_argument("-p", "--pages")
-    p.add_argument("--raw", action="store_true"); p.add_argument("--layout", action="store_true",
+    p.add_argument("--raw-order", action="store_true", help="pdftotext -raw: icerik akis sirasi; harf aralikli kod orneklerini duzeltir"); p.add_argument("--raw", action="store_true"); p.add_argument("--layout", action="store_true",
                    help="sutun hizasini koru (tablolar icin)")
     p.add_argument("--tables", action="store_true", help="PyMuPDF ile tablo tespiti (kuruluysa)")
     p.add_argument("-o", "--out"); add_common_args(p); p.set_defaults(f=cmd_text)

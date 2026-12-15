@@ -73,7 +73,7 @@ Mapping a small file is pointless; the gain is one call plus lossless compaction
 
 | Safeguard | What it does |
 |---|---|
-| `readeff.py verify <file>` | Compares Readeff's output word by word with an **independent raw extraction** and shows any missing word in context. Exits 0 when nothing is lost, 1 otherwise. |
+| `readeff.py verify <file>` | Compares Readeff's output word by word with an **independent raw extraction** and shows any missing word in context. Exits 0 when nothing is lost, 1 otherwise. RTF gets its own reader, JSON/YAML/TOML/XML an independent parse, SQLite a cell-by-cell comparison plus row counts, and PDF a page-by-page cross-check with a second extractor. |
 | Coverage ledger | A part counts as "read" only if it was **printed in full**. `readeff.py coverage <file>` lists the unread page, line or block ranges. |
 | Truncation notice | Output over the token cap ends with `KESILDI … GOSTERILMEDI` ("cut … not shown") and is not counted as read. |
 | Nothing dropped silently | PDF headers/footers repeated on every page are listed once, and printed page numbers stay in each page marker. A trimmed notebook output says how many characters were left out. |
@@ -88,7 +88,9 @@ Mapping a small file is pointless; the gain is one call plus lossless compaction
 | Jupyter notebook | 12,093 | ✅ 100% |
 | DOCX contract | 2,755 | ✅ 100% |
 | Excel, 3,000 rows | 9,000 numbers + 3,000 dates | ✅ 100% |
-| PPTX, EPUB, EML, CSV, JSONL, log, Markdown | — | ✅ 100% |
+| SQLite (2 tables, 10.5k rows) | 71,500 | ✅ 100% |
+| JSON API response | 30,008 | ✅ 100% |
+| PPTX, EPUB, EML, CSV, JSONL, YAML, log, Markdown | — | ✅ 100% |
 
 ## Supported formats
 
@@ -119,9 +121,9 @@ git clone https://github.com/Watercityli/Readeff "$env:USERPROFILE\.claude\skill
 git clone https://github.com/Watercityli/Readeff ~/.claude/skills/readeff
 ```
 
-After restarting Claude Code the skill is listed automatically.
+After restarting Claude Code the skill is listed automatically. To update, run `git pull` in the skill folder.
 
-**Optional Read guard:** stops a `Read` call that would load a big file whole without offset/limit, and suggests the matching readeff command instead. Thresholds: 48 KB for text, 200 KB for PDF; Office and archive files always.
+**Optional Read hooks:** stop a `Read` call that would load a big file whole without offset/limit and suggest the matching readeff command instead, and record the lines and pages `Read` showed in the coverage ledger. Thresholds: 48 KB for text, 200 KB for PDF; Office and archive files always.
 
 ```bash
 python3 -P ~/.claude/skills/readeff/scripts/readeff.py install-hook   # remove: --uninstall

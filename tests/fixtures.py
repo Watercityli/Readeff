@@ -218,6 +218,29 @@ TEXTS = {
 }
 
 
+RTF = (r"{\rtf1\ansi\ansicpg1254\deff0{\fonttbl{\f0 Calibri;}}{\colortbl;\red255\green0\blue0;}"
+       r"{\*\generator Gizli Uretici;}{\info{\author Yazar Adi}}"
+       r"{\header \pard Ust bilgi metni sincap\par}"
+       r"\pard\b Baslik Rtf\b0\par "
+       r"T\'fcrk\'e7e karakter \u351?eker ve \u305?\u351?\u305?k\par "
+       r'{\field{\*\fldinst HYPERLINK "https://e.com"}{\fldrslt Baglanti metni}}\par '
+       r"Tablo hucre\cell ikinci hucre\cell\row "
+       r"Son paragraf ayi\par}")
+
+
+def make_sqlite(path):
+    import sqlite3
+    if os.path.exists(path):
+        os.remove(path)
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE musteri (id INTEGER, ad TEXT, sehir TEXT)")
+    con.executemany("INSERT INTO musteri VALUES (?,?,?)", [(i, f"musteri{i}", ["Ankara", "Izmir", None][i % 3]) for i in range(120)])
+    con.execute("CREATE TABLE siparis (id INTEGER, tutar REAL)")
+    con.executemany("INSERT INTO siparis VALUES (?,?)", [(i, i * 1.5) for i in range(300)])
+    con.commit()
+    con.close()
+
+
 def build(d):
     os.makedirs(d, exist_ok=True)
     for name, txt in TEXTS.items():
@@ -233,6 +256,17 @@ def build(d):
     make_ipynb(os.path.join(d, "analiz.ipynb"))
     make_pdf(os.path.join(d, "kilavuz.pdf"))
     make_png(os.path.join(d, "resim.png"))
+    make_sqlite(os.path.join(d, "dukkan.sqlite"))
+    with open(os.path.join(d, "belge.rtf"), "w", encoding="latin-1", newline="") as f:
+        f.write(RTF)
+    with open(os.path.join(d, "ayar.json"), "w", encoding="utf-8") as f:
+        json.dump({"sunucu": {"host": "0.0.0.0", "port": 8080}, "kullanicilar": [{"ad": f"kisi{i}", "rol": "admin" if i % 7 == 0
+                                                                                   else "uye"} for i in range(80)]}, f, indent=1)
+    with open(os.path.join(d, "ayar.toml"), "w", encoding="utf-8") as f:
+        f.write('baslik = "Ornek ayar toml"\n[veritabani]\nsunucu = "db1"\nportlar = [8001, 8002]\n')
+    with open(os.path.join(d, "veri.xml"), "w", encoding="utf-8") as f:
+        f.write('<?xml version="1.0"?><katalog surum="2"><kitap id="k1" dil="tr"><ad>Uzun Kitap</ad><ozet>'
+                + "cok uzun ozet metni " * 40 + 'sonu baykus</ozet></kitap><kitap id="k2"><ad>Ikinci</ad></kitap></katalog>')
     with zipfile.ZipFile(os.path.join(d, "paket.zip"), "w") as z:
         z.writestr("src/a.py", "def f():\n    return 'zip icinde'\n")
         z.writestr("README.md", "# Paket\n")

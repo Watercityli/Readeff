@@ -531,7 +531,7 @@ def xml_probe(path, max_paths=60):
     return "\n".join(out)
 
 
-def xml_get(path, xp, limit):
+def xml_get(path, xp, limit, width=300):
     root = ET.parse(path).getroot()
     xp2 = xp if "{" in xp else re.sub(r"(?<![{@\w=\"'])([A-Za-z_][\w.-]*)(?=(/|\[|$))", r"{*}\1", xp)
     try:
@@ -542,7 +542,9 @@ def xml_get(path, xp, limit):
     for el in res[:limit]:
         txt = " ".join(t.strip() for t in el.itertext() if t.strip())
         at = " ".join(f'{strip_ns(k)}="{v}"' for k, v in el.attrib.items())
-        out.append(f"<{strip_ns(el.tag)}{' ' + at if at else ''}> {txt[:300]}")
+        if width and len(txt) > width:
+            txt = txt[:width] + f" … [+{len(txt) - width} karakter; --width 0 ile tamami]"
+        out.append(f"<{strip_ns(el.tag)}{' ' + at if at else ''}> {txt}")
     return f"{len(res)} eslesme\n" + "\n".join(out)
 
 
@@ -730,7 +732,7 @@ def cmd_get(a):
     try:
         obj = load_tree(a.file)
     except ValueError:
-        emit(xml_get(a.file, a.path, a.limit), a.max_tokens)
+        emit(xml_get(a.file, a.path, a.limit, a.width), a.max_tokens)
         return
     res = tree_get(obj, a.path)
     if isinstance(res, list) and len(res) > a.limit:
@@ -754,6 +756,7 @@ def main():
     p = P("grep", cmd_grep); p.add_argument("regex"); p.add_argument("--cols"); p.add_argument("--limit", type=int, default=50)
     p = P("sql", cmd_sql); p.add_argument("query"); p.add_argument("--limit", type=int, default=50)
     p = P("get", cmd_get); p.add_argument("path"); p.add_argument("--limit", type=int, default=50)
+    p.add_argument("--width", type=int, default=300, help="xml: oge metni karakter siniri (0 = tamami)")
     a = ap.parse_args()
     _run(a.f, a)
 

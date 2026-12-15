@@ -47,7 +47,8 @@ class T(unittest.TestCase):
 
     def test_verify_every_format(self):
         names = ["rapor.docx", "sunum.pptx", "tablo.xlsx", "mail.eml", "analiz.ipynb", "page.html", "guide.md",
-                 "app.log", "data.csv", "engine.rs", "types.ts", "Sohbet.svelte", "mixed.txt", "lic.c", "api.proto"]
+                 "app.log", "data.csv", "engine.rs", "types.ts", "Sohbet.svelte", "mixed.txt", "lic.c", "api.proto",
+                 "belge.rtf", "ayar.json", "ayar.toml", "veri.xml", "dukkan.sqlite"]
         if PDFTOTEXT:
             names.append("kilavuz.pdf")
         for n in names:
@@ -79,6 +80,51 @@ class T(unittest.TestCase):
         self.assert_markers(out, ["    girintili", "tavuskusu", "--outputs ile artir"], "ipynb")
         out, _ = run("docview.py", "text", self.f("analiz.ipynb"), "--max-tokens", "0", "--outputs", "0")
         self.assert_markers(out, ["yarasa"], "ipynb --outputs 0")
+
+    def test_verify_catches_loss(self):
+        """verify must FAIL when content really is missing (guards against a verify that always passes)."""
+        sys.path.insert(0, SCRIPTS)
+        import verify
+        self.assertFalse(verify.compare("alpha beta gamma", "alpha gamma", 3))
+        self.assertTrue(verify.compare("alpha beta", "beta alpha extra", 3))
+
+    def test_rtf_reader(self):
+        out, _ = run("docview.py", "text", self.f("belge.rtf"), "--max-tokens", "0")
+        self.assert_markers(out, ["Türkçe", "şeker", "ışık", "Baglanti metni", "ikinci hucre", "ayi", "sincap"], "rtf")
+        self.assertNotIn("Calibri", out)
+        self.assertNotIn("Gizli Uretici", out)
+
+    def test_xml_get_width_signposted(self):
+        out, _ = run("dataview.py", "get", self.f("veri.xml"), "ozet")
+        self.assertIn("--width 0", out)
+        self.assertNotIn("baykus", out)
+        out, _ = run("dataview.py", "get", self.f("veri.xml"), "ozet", "--width", "0")
+        self.assertIn("baykus", out)
+
+    @unittest.skipUnless(PDFTOTEXT, "pdftotext yok")
+    def test_pdf_verify_cross_check(self):
+        out, rc = run("verify.py", self.f("kilavuz.pdf"), ok=False)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("ikinci cikarici", out)
+
+    def test_read_ledger_hook(self):
+        def hook(inp):
+            subprocess.run([sys.executable, "-P", os.path.join(SCRIPTS, "read_ledger.py")], input=json.dumps(inp).encode(),
+                           capture_output=True, env={**os.environ, "READEFF_STATE": T.state})
+        f = self.f("types.ts")
+        run("readeff.py", "coverage", f, "--reset", ok=False)
+        hook({"tool_name": "Read", "tool_input": {"file_path": f}})
+        out, rc = run("readeff.py", "coverage", f, ok=False)
+        self.assertEqual(rc, 0, out)
+        big = self.f("mixed.txt")
+        run("readeff.py", "coverage", big, "--reset", ok=False)
+        hook({"tool_name": "Read", "tool_input": {"file_path": big}})                       # may be cut by Read: not claimed
+        hook({"tool_name": "Read", "tool_input": {"file_path": big, "offset": 5, "limit": 10}})
+        hook({"tool_name": "Read", "tool_input": {"file_path": big, "offset": 100, "limit": 50},
+              "tool_response": {"type": "text", "file": {"startLine": 100, "numLines": 50, "totalLines": 9001}}})
+        out, rc = run("readeff.py", "coverage", big, ok=False)
+        self.assertEqual(rc, 1)
+        self.assertIn("okunan 5-14,100-149", out)
 
     def test_html_title(self):
         out, _ = run("docview.py", "text", self.f("page.html"), "--max-tokens", "0")
@@ -243,6 +289,7 @@ class T(unittest.TestCase):
         self.assertEqual(d["theme"], "dark")
         pre = d["hooks"]["PreToolUse"]
         self.assertEqual(sum("read_guard.py" in json.dumps(m) for m in pre), 1)
+        self.assertEqual(sum("read_ledger.py" in json.dumps(m) for m in d["hooks"]["PostToolUse"]), 1)
         self.assertTrue(any(m["matcher"] == "Bash" for m in pre))
         run("readeff.py", "install-hook", "--project", proj, "--uninstall")
         with open(os.path.join(proj, ".claude", "settings.json")) as fh:

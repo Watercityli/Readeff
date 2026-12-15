@@ -53,7 +53,7 @@ python -P "$RE/readeff.py" bundle src/components -g '*.svelte,*.ts'    # klasör
 - `probe`, `find`, `grep`, `templates` **özettir**, okuma sayılmaz. "Dosyanın tamamını oku/incele" denmişse sonunda `readeff.py coverage <f>` ile okunmayan aralık kalmadığını doğrula.
 - Chunk dosyalarını Read ile okuduysan işaretle: `readeff.py coverage <pdf> --mark 1-15 --unit sayfa`.
 - Bilerek atılan her şey çıktıda adıyla yazar: PDF'te her sayfada tekrar eden üst/alt bilgi sonda **bir kez** listelenir, değişen kısmı (sayfa no vb.) sayfa işaretinde kalır (`=== s.110 (ust/alt bilgideki sayi: 109) ===`); `--raw` hepsini sayfa içinde verir. Notebook çıktısı kısaltılırsa `[+N karakter; --outputs ile artir]` yazar (`--outputs 0` = tamamı). Silinmiş izlenen değişiklik (w:delText) gösterilmez.
-- Önemli bir belgede şüphe varsa `readeff.py verify <dosya>` çalıştır; eksik kelimeleri bağlamıyla gösterir.
+- Önemli bir belgede şüphe varsa `readeff.py verify <dosya>` çalıştır; eksik kelimeleri bağlamıyla gösterir. Kapsam: Office, ODF, EPUB, HTML, EML, ipynb, RTF (kendi okuyucusu), CSV/JSONL, JSON/YAML/TOML (bağımsız parse), XML (metin + öznitelik), SQLite (her hücre + satır sayısı), PDF (+ ikinci çıkarıcıyla sayfa sayfa çapraz kontrol).
 - Dosya bulut yer tutucusuysa (OneDrive "yalnızca bulutta") araç bunu söyler; kullanıcıdan dosyayı cihaza indirmesini iste.
 
 ## 2. Tür → araç → sonraki adım
@@ -80,6 +80,7 @@ python -P "$RE/readeff.py" bundle src/components -g '*.svelte,*.ts'    # klasör
 - `probe` çıktısında "TARANMIS PDF olası" uyarısı çıkarsa metin katmanı yoktur. Kurulum gerektirmeyen yol: Read ile 20'şer sayfalık gruplar halinde görsel oku; bunu alt agent yapsın, metni `<ad>-ocr.txt` dosyasına yazsın. OCR kurulursa: `ocrmypdf -l tur+eng --skip-text in.pdf out.pdf`, sonra normal akış.
 - Tablolar için önce `text -p N --layout` dene (sütun hizası korunur). Yalnızca bu da yetmezse Read `pages: "N"` ile görsel oku (bir istekte en fazla 20 sayfa; 10 sayfadan uzun PDF'lerde `pages` zorunlu).
 - PyMuPDF kuruluysa `render <pdf> <sayfa> out.png --clip 0,0.4,1,0.8` ile sayfanın yalnızca bir bölgesini görsele çevirebilirsin.
+- `probe` "Harf aralikli metin" sayfası gösterirse (kod örneklerinde `s t a t i c`) o sayfaları `text -p N --raw-order` ile oku.
 - `text`, tekrar eden üst/alt bilgileri sayfalardan çıkarıp sonda bir kez listeler, tirelemeyi birleştirir ve her sayfaya `=== s.N ===` işareti koyar (atıf için). Metin katmanı olmayan sayfada bunu açıkça yazar.
 - `text --tables` (PyMuPDF varsa) sayfadaki tabloları markdown tablo olarak ekler. `ocr <pdf> -p 3-5` tesseract ile taranmış sayfaları metne çevirir. `render` PyMuPDF yoksa poppler `pdftoppm` ile çalışır.
 - İsteğe bağlı: çok büyük taranmış belgeleri başka bir modele devredebilirsin (ör. kurulu bir `agy-gemini` skill'i varsa Gemini'ye; `--mode plan`, `--add-dir`). Önce kısa bir denemeyle dosyayı okuyabildiğini doğrula; kritik sayıları kendin kontrol et.
@@ -95,6 +96,7 @@ python -P "$RE/readeff.py" bundle src/components -g '*.svelte,*.ts'    # klasör
 - xlsx'te her sayfa kendi adıyla da tablodur (`FROM Satislar`). Excel tarih biçimleri ISO'ya çevrilir. Formüllerin hesaplanmış değeri okunur.
 - `--sheet "Ad"` veya `--sheet 2` ile sayfa seç; `head --cols ad,tutar` ile yalnızca gereken sütunları al.
 - Şema her listenin ilk 300 öğesinden çıkarılır (çıktıda belirtilir). Kesin değerler için `get` veya `sql` kullan.
+- XML'de `get` öğe metnini 300 karakterde işaretle kısaltır; tamamı için `--width 0`.
 
 ### Log ve uzun metin
 - `templates` sayıları, ID'leri, zaman damgalarını ve IP'leri maskeleyerek benzer satırları gruplar: 20 bin satırlık log birkaç düzine satıra iner. `--rare 10` en nadir şablonları (anomali adaylarını) gösterir.
@@ -138,9 +140,10 @@ python -P "$RE/readeff.py" bundle src/components -g '*.svelte,*.ts'    # klasör
 5. Kullanıcıya not dosyasından cevap ver. Ayrıntı sorulursa yalnızca o parçayı yeniden aç. Bağlamda zaten olan bir şeyi tekrar okuma.
 
 ## 4b. Read koruması (isteğe bağlı hook)
-`readeff.py install-hook` (proje için `--project .`, kaldırmak için `--uninstall`) Claude Code ayarlarına bir PreToolUse hook'u ekler: offset/limit/pages verilmeden büyük metin (>48 KB, `--kb`), >200 KB PDF ya da Office/arşiv dosyası Read edilmek istenirse çağrı durdurulur ve uygun readeff komutu önerilir. Dosyayı düzenleyeceksen Read'i offset/limit ile çağır. Geçici kapatma: `READEFF_GUARD=off`.
+`readeff.py install-hook` (proje için `--project .`, kaldırmak için `--uninstall`) Claude Code ayarlarına iki hook ekler. PostToolUse `read_ledger.py`, Read'in gerçekten gösterdiği satır/sayfaları kapsama defterine işler (emin olmadığı aralığı işlemez). PreToolUse `read_guard.py`: offset/limit/pages verilmeden büyük metin (>48 KB, `--kb`), >200 KB PDF ya da Office/arşiv dosyası Read edilmek istenirse çağrı durdurulur ve uygun readeff komutu önerilir. Dosyayı düzenleyeceksen Read'i offset/limit ile çağır. Geçici kapatma: `READEFF_GUARD=off`.
 
-## 5. Gereksinimler ve isteğe bağlı kurulum
+## 5. Güncelleme, gereksinimler ve isteğe bağlı kurulum
+- Skill klasörü bir git klonudur: güncellemek için skill klasöründe `git pull`. Testler: `python -m unittest discover -s tests`.
 - **Zorunlu:** Python 3.11+ (betikler yalnızca standart kütüphaneyi kullanır).
 - **PDF için:** `pdftotext` (poppler). Windows'ta Git for Windows ile gelir (`C:\Program Files\Git\mingw64\bin`); betik PATH'te olmasa da bulur. Alternatif: PyMuPDF veya pypdf.
 - **Görsel düzenleme için:** Pillow. **YAML için:** PyYAML. **Token sayımı (`tok`) için:** tiktoken (yoksa tahmin kullanılır).

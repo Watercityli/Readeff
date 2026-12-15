@@ -262,17 +262,22 @@ def install_hook(args):
         with open(fn, encoding="utf-8") as f:
             data = json.load(f)
         shutil.copy2(fn, fn + ".readeff.bak")
-    pre = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
-    pre[:] = [m for m in pre if not any("read_guard.py" in h.get("command", "") for h in m.get("hooks", []))]
+    hooks = data.setdefault("hooks", {})
+    py = "python" if os.name == "nt" else "python3"
+    for event, script in (("PreToolUse", "read_guard.py"), ("PostToolUse", "read_ledger.py")):
+        lst = hooks.setdefault(event, [])
+        lst[:] = [m for m in lst if not any(script in h.get("command", "") for h in m.get("hooks", []))]
+        if not a.uninstall:
+            cmd = f'{py} -P "{os.path.join(HERE, script)}"'
+            lst.append({"matcher": "Read", "hooks": [{"type": "command", "command": cmd, "timeout": 10}]})
+        if not lst:
+            hooks.pop(event)
     if not a.uninstall:
-        py = "python" if os.name == "nt" else "python3"
-        cmd = f'{py} -P "{os.path.join(HERE, "read_guard.py")}"'
-        pre.append({"matcher": "Read", "hooks": [{"type": "command", "command": cmd, "timeout": 10}]})
         data.setdefault("env", {})["READEFF_GUARD_KB"] = str(a.kb)
     elif "env" in data:
         data["env"].pop("READEFF_GUARD_KB", None)
-    if not pre:
-        data["hooks"].pop("PreToolUse")
+        if not data["env"]:
+            data.pop("env")
     if not data["hooks"]:
         data.pop("hooks")
     with open(fn, "w", encoding="utf-8") as f:
@@ -281,7 +286,8 @@ def install_hook(args):
     print(("kaldirildi: " if a.uninstall else "kuruldu: ") + fn + ("  (yedek: settings.json.readeff.bak)" if os.path.exists(fn + ".readeff.bak") else ""))
     if not a.uninstall:
         print(f"Read, >{a.kb} KB metin / >200 KB PDF / Office-arsiv-ikili dosyalarda offset/limit/pages verilmeden "
-              f"cagrilirsa durdurulur ve readeff komutu onerilir. Gecici kapatma: READEFF_GUARD=off. Claude Code'u yeniden baslat.")
+              f"cagrilirsa durdurulur ve readeff komutu onerilir (read_guard.py). Read'in gosterdigi satir/sayfalar kapsama defterine "
+              f"islenir (read_ledger.py). Gecici kapatma: READEFF_GUARD=off. Claude Code'u yeniden baslat.")
 
 
 def cached_run(cmdline, key_parts, path, no_cache):
