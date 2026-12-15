@@ -20,7 +20,15 @@ SKIP_DIRS = {".git", "node_modules", "dist", "build", "out", "target", "bin", "o
 SKIP_FILES = re.compile(r"(\.min\.(js|css)$|\.map$|-lock\.json$|\.lock$|lock\.ya?ml$|\.pb\.go$|_pb2\.py$|\.generated\.)", re.I)
 CODE_EXT = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".kt", ".kts", ".cs", ".c", ".h",
             ".cpp", ".cc", ".hpp", ".hh", ".php", ".rb", ".swift", ".scala", ".dart", ".lua", ".sh", ".ps1", ".psm1",
-            ".vue", ".svelte", ".sql", ".gd", ".fs", ".ex", ".exs", ".r", ".m", ".pl"}
+            ".vue", ".svelte", ".sql", ".gd", ".fs", ".ex", ".exs", ".r", ".m", ".pl",
+            ".proto", ".graphql", ".gql", ".tf", ".hcl", ".zig", ".nim", ".jl", ".cxx", ".hxx", ".cu", ".mm", ".astro"}
+DSL_PATTERNS = {   # schema / config languages: blocks with braces
+    ".proto": [re.compile(r"^(?P<i>\s*)(message|service|enum|oneof|extend|rpc)\s+(?P<n>\w+)")],
+    ".graphql": [re.compile(r"^(?P<i>\s*)(extend\s+)?(type|interface|input|enum|union|scalar|schema|directive|fragment|query|mutation|subscription)\b\s*(?P<n>[@\w]*)")],
+    ".tf": [re.compile(r'^(?P<i>\s*)(resource|data|module|variable|output|provider|locals|terraform)\b\s*(?P<n>("[^"]*"\s*)*)')],
+}
+DSL_PATTERNS[".gql"] = DSL_PATTERNS[".graphql"]
+DSL_PATTERNS[".hcl"] = DSL_PATTERNS[".tf"]
 
 # language-agnostic-ish definition patterns (group 'n' = name)
 PATTERNS = [
@@ -125,7 +133,7 @@ def nest(spans, depth):
 def rx_spans(src, ext=""):
     lines = src.splitlines()
     cfam = ext in C_FAMILY
-    patterns = C_PATTERNS if cfam else PATTERNS
+    patterns = C_PATTERNS if cfam else DSL_PATTERNS.get(ext, PATTERNS)
     found = []
     in_block_comment = False
     for i, l in enumerate(lines, 1):

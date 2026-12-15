@@ -4,6 +4,12 @@
   readeff.py <file|dir> [extra args]   auto probe (pdf, office, data, code, text/log, image, archive, media, binary)
   readeff.py which <file>              only print which tool/commands fit
   readeff.py tok <file|-> [...]        count tokens of files or stdin (tiktoken cl100k if present, else estimate)
+  readeff.py cat <f1> <f2> ...         several small files in one call, lossless compaction (bundle.py cat)
+  readeff.py bundle <dir> [-g '*.ts']  every small text file under a folder in one call (bundle.py dir)
+  readeff.py coverage <file> [--mark 1-15 --unit sayfa] [--reset]   which parts were shown in full / still unread
+  readeff.py verify <file>             lossless check against an independent raw extraction
+  readeff.py install-hook [--project DIR] [--kb 48] [--uninstall]  Read guard hook into Claude Code settings
+Probe results of files >512 KB are cached by path+size+mtime (--no-cache to bypass).
 """
 import os, subprocess, sys
 
@@ -18,6 +24,7 @@ DATA_EXT = {".csv", ".tsv", ".psv", ".tab", ".xlsx", ".xlsm", ".ods", ".jsonl", 
             ".yaml", ".yml", ".toml", ".xml", ".sqlite", ".sqlite3", ".db", ".parquet", ".feather", ".arrow",
             ".plist", ".kml", ".gpx", ".resx", ".csproj", ".xls"}
 IMG_EXT = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".ico", ".heic", ".emf", ".wmf"}
+DATA_EXT |= {".har", ".webmanifest", ".jsonc"}
 ARC_EXT = {".zip", ".jar", ".war", ".whl", ".apk", ".nupkg", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".vsix", ".xpi"}
 MEDIA_EXT = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac", ".mp4", ".mkv", ".mov", ".avi", ".webm", ".wmv"}
 LEGACY = {".doc", ".ppt", ".msg", ".pages", ".key", ".wpd", ".pub", ".vsd"}
@@ -85,8 +92,8 @@ def route(path):
         return "docview", "probe"
     if ext in DATA_EXT:
         return "dataview", "probe"
-    if ext == ".svg":
-        return "textview", "probe"
+    if ext in (".svg", ".npy"):
+        return ext[1:], None
     if ext in CODE_EXT:
         return "codemap", None
     if b"\0" in b[:4096] and b[:2] not in (b"\xff\xfe", b"\xfe\xff"):
@@ -135,6 +142,172 @@ def media_info(path):
         print("Konusma dokumu Claude Code'da dogrudan yok; whisper vb. ayri kurulum ister.")
 
 
+def svg_info(path):
+    import xml.etree.ElementTree as ET
+    from collections import Counter
+    root = ET.parse(path).getroot()
+    tag = lambda e: e.tag.rsplit("}", 1)[-1]  # noqa: E731
+    cnt = Counter(tag(e) for e in root.iter())
+    texts = [" ".join("".join(e.itertext()).split()) for e in root.iter() if tag(e) in ("text", "title", "desc")]
+    print(f"[readeff] SVG {human(os.path.getsize(path))}  boyut={root.get('width', '?')}x{root.get('height', '?')} "
+          f"viewBox={root.get('viewBox', '-')}  oge={sum(cnt.values())}")
+    print("Ogeler: " + ", ".join(f"{k}:{v}" for k, v in cnt.most_common(12)))
+    gom = cnt.get("image", 0)
+    if gom:
+        print(f"Gomulu raster gorsel: {gom}")
+    print(f"Metin ogeleri ({len(texts)}):" + ("".join(f"\n  {t}" for t in texts if t) or " yok"))
+    print("Gorsel olarak gormek icin: Pillow SVG cizemez; tarayici/inkscape ile PNG'ye cevir ya da kaynagi textview.py lines ile oku.")
+
+
+def npy_info(path):
+    import ast
+    with open(path, "rb") as f:
+        magic_ = f.read(6)
+        if magic_ != b"\x93NUMPY":
+            sys.exit("gecersiz .npy")
+        major = f.read(2)[0]
+        hl = int.from_bytes(f.read(2 if major == 1 else 4), "little")
+        hdr = ast.literal_eval(f.read(hl).decode("latin-1"))
+    print(f"[readeff] NumPy dizi {human(os.path.getsize(path))}  dtype={hdr['descr']} shape={hdr['shape']} "
+          f"fortran_order={hdr['fortran_order']}")
+    print("Degerler icin numpy gerekir: python -c \"import numpy as n; a=n.load(r'<f>'); print(a[:5], a.mean())\"")
+
+
+def soffice():
+    import shutil
+    for c in ("soffice", "libreoffice"):
+        p = shutil.which(c)
+        if p:
+            return p
+    for c in (r"C:\Program Files\LibreOffice\program\soffice.exe", r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+              "/Applications/LibreOffice.app/Contents/MacOS/soffice"):
+        if os.path.exists(c):
+            return c
+    return None
+
+
+def convert_legacy(path):
+    """.doc/.ppt/.xls/... -> modern copy in the readeff cache via LibreOffice (original untouched). None if unavailable."""
+    exe = soffice()
+    ext = os.path.splitext(path)[1].lower()
+    target = {".doc": "docx", ".wpd": "docx", ".pages": "docx", ".rtf": "docx", ".ppt": "pptx", ".key": "pptx",
+              ".xls": "xlsx", ".pub": "pdf", ".vsd": "pdf"}.get(ext)
+    if not exe or not target:
+        return None
+    from _common import state_dir, file_key
+    out_dir = os.path.join(state_dir("converted"), file_key(path))
+    out = os.path.join(out_dir, os.path.splitext(os.path.basename(path))[0] + "." + target)
+    if not os.path.exists(out):
+        os.makedirs(out_dir, exist_ok=True)
+        subprocess.run([exe, "--headless", "--convert-to", target, "--outdir", out_dir, path],
+                       capture_output=True, timeout=180)
+    return out if os.path.exists(out) else None
+
+
+def coverage_cmd(args):
+    import argparse
+    from _common import load_coverage, record, unread, fmt_ranges, merge_ranges
+    ap = argparse.ArgumentParser(prog="readeff.py coverage")
+    ap.add_argument("file"); ap.add_argument("--mark"); ap.add_argument("--unit")
+    ap.add_argument("--reset", action="store_true")
+    a = ap.parse_args(args)
+    if a.mark:
+        rs = [[int(x) for x in (p.split("-") + [p])[:2]] for p in a.mark.split(",")]
+        record(a.file, a.unit or "sayfa", merge_ranges(rs))
+        print(f"isaretlendi: {a.unit or 'sayfa'} {a.mark} (or. chunk dosyalarini Read ile okuduktan sonra)")
+    d, fn = load_coverage(a.file)
+    if a.reset:
+        if d:
+            os.remove(fn)
+        print("kapsama sifirlandi")
+        return
+    if not d:
+        print("Bu dosyanin (bu surumunun) hicbir bolumu readeff ile tam gosterilmedi. probe/find/grep/templates ozettir, "
+              "okuma sayilmaz.")
+        sys.exit(1)
+    complete = True
+    for unit, u in d["units"].items():
+        total = u.get("total")
+        if not total and unit == "sayfa":
+            try:
+                import pdftool
+                total = len(pdftool.extract_pages(a.file))
+            except BaseException:
+                total = None
+        if not total and unit == "satir":
+            from _common import detect_encoding
+            with open(a.file, encoding=detect_encoding(a.file), errors="replace") as f:
+                total = sum(1 for _ in f)
+        read_n = sum(b - a_ + 1 for a_, b in u["read"])
+        gaps = unread(u["read"], total) if total else []
+        complete &= bool(total) and not gaps
+        print(f"{unit}: okunan {fmt_ranges(u['read'])}" + (f" / {total}  (%{100 * read_n // total})" if total else "")
+              + (f"\n  OKUNMAYAN: {fmt_ranges(gaps)}" if gaps else ("  -> TAMAMI okundu" if total else "")))
+    print("Not: yalnizca eksiksiz basilan ciktilar sayilir (KESILDI olanlar sayilmaz).")
+    sys.exit(0 if complete else 1)
+
+
+def install_hook(args):
+    import argparse, json, shutil
+    ap = argparse.ArgumentParser(prog="readeff.py install-hook")
+    ap.add_argument("--project", help="proje klasoru (.claude/settings.json); yoksa ~/.claude/settings.json")
+    ap.add_argument("--kb", type=int, default=48, help="bu boyuttan buyuk metin dosyalarinda Read'i durdur")
+    ap.add_argument("--uninstall", action="store_true")
+    a = ap.parse_args(args)
+    base = os.path.join(a.project, ".claude") if a.project else os.path.join(os.path.expanduser("~"), ".claude")
+    fn = os.path.join(base, "settings.json")
+    os.makedirs(base, exist_ok=True)
+    data = {}
+    if os.path.exists(fn):
+        with open(fn, encoding="utf-8") as f:
+            data = json.load(f)
+        shutil.copy2(fn, fn + ".readeff.bak")
+    pre = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
+    pre[:] = [m for m in pre if not any("read_guard.py" in h.get("command", "") for h in m.get("hooks", []))]
+    if not a.uninstall:
+        py = "python" if os.name == "nt" else "python3"
+        cmd = f'{py} -P "{os.path.join(HERE, "read_guard.py")}"'
+        pre.append({"matcher": "Read", "hooks": [{"type": "command", "command": cmd, "timeout": 10}]})
+        data.setdefault("env", {})["READEFF_GUARD_KB"] = str(a.kb)
+    elif "env" in data:
+        data["env"].pop("READEFF_GUARD_KB", None)
+    if not pre:
+        data["hooks"].pop("PreToolUse")
+    if not data["hooks"]:
+        data.pop("hooks")
+    with open(fn, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    print(("kaldirildi: " if a.uninstall else "kuruldu: ") + fn + ("  (yedek: settings.json.readeff.bak)" if os.path.exists(fn + ".readeff.bak") else ""))
+    if not a.uninstall:
+        print(f"Read, >{a.kb} KB metin / >200 KB PDF / Office-arsiv-ikili dosyalarda offset/limit/pages verilmeden "
+              f"cagrilirsa durdurulur ve readeff komutu onerilir. Gecici kapatma: READEFF_GUARD=off. Claude Code'u yeniden baslat.")
+
+
+def cached_run(cmdline, key_parts, path, no_cache):
+    """Run a probe; cache stdout for big files so repeated probes are instant."""
+    from _common import state_dir, file_key
+    big = os.path.getsize(path) > 512 * 1024
+    fn = os.path.join(state_dir("probe"), file_key(path, *key_parts) + ".txt") if big and not no_cache else None
+    if fn and os.path.exists(fn):
+        with open(fn, "rb") as f:
+            sys.stdout.flush()
+            sys.stdout.buffer.write(f.read())
+        print("[readeff] (onbellekten; dosya degisirse yenilenir, --no-cache ile atla)")
+        return 0
+    if not fn:
+        sys.stdout.flush()
+        return subprocess.run(cmdline).returncode
+    r = subprocess.run(cmdline, stdout=subprocess.PIPE)
+    sys.stdout.flush()
+    sys.stdout.buffer.write(r.stdout)
+    sys.stdout.flush()
+    if r.returncode == 0:
+        with open(fn, "wb") as f:
+            f.write(r.stdout)
+    return r.returncode
+
+
 def count_tokens(paths):
     try:
         import tiktoken
@@ -165,6 +338,20 @@ def main():
     if sys.argv[1] == "tok":
         count_tokens(sys.argv[2:] or ["-"])
         return
+    if sys.argv[1] in ("cat", "bundle"):
+        import bundle
+        bundle.main(["cat" if sys.argv[1] == "cat" else "dir"] + sys.argv[2:])
+        return
+    if sys.argv[1] == "coverage":
+        coverage_cmd(sys.argv[2:])
+        return
+    if sys.argv[1] == "verify":
+        sys.exit(subprocess.run([sys.executable, "-P", os.path.join(HERE, "verify.py")] + sys.argv[2:]).returncode)
+    if sys.argv[1] == "install-hook":
+        install_hook(sys.argv[2:])
+        return
+    no_cache = "--no-cache" in sys.argv
+    sys.argv = [x for x in sys.argv if x != "--no-cache"]
     only_which = sys.argv[1] == "which"
     args = sys.argv[2:] if only_which else sys.argv[1:]
     path, extra = args[0], args[1:]
@@ -173,29 +360,47 @@ def main():
         return
     if not os.path.exists(path):
         sys.exit(f"Bulunamadi: {path}")
-    tool, cmd = route(path)
+    try:
+        tool, cmd = route(path)
+    except OSError as e:
+        sys.exit(f"[readeff] okunamadi: {path}: {e}" + (" (OneDrive/iCloud 'yalnizca bulutta' dosyasi olabilir: once cihaza indir)"
+                                                       if getattr(e, "errno", None) == 22 else ""))
     if tool == "media":
         media_info(path)
+        return
+    if tool in ("svg", "npy"):
+        (svg_info if tool == "svg" else npy_info)(path)
+        print(f"\n[readeff] kaynak metin: python -P \"{os.path.join(HERE, 'textview.py')}\" lines \"{path}\" 1 200" if tool == "svg" else "")
         return
     if tool == "binary":
         print(f"[readeff] bilinmeyen ikili: {human(os.path.getsize(path))}, ilk baytlar: {magic(path)[:16].hex(' ')}")
         print(f"Metin parcalari icin: python -P \"{os.path.join(HERE, 'textview.py')}\" strings \"{path}\"")
         return
-    if tool == "legacy":
-        print(f"[readeff] {os.path.splitext(path)[1]} eski/kapali ikili bicim ({human(os.path.getsize(path))}).")
-        print("Tam donusum (kullaniciya sor): LibreOffice `soffice --headless --convert-to docx|pptx|xlsx <f>`; "
-              ".msg: python -m pip install --user extract-msg. Asagida hizli metin parcalari:")
-        tool, cmd = "textview", "strings"
+    if tool == "legacy" or os.path.splitext(path)[1].lower() == ".xls":
+        conv = convert_legacy(path)
+        if conv:
+            print(f"[readeff] {os.path.splitext(path)[1]} LibreOffice ile kayipsiz kopyaya cevrildi (asil dosyaya dokunulmadi):\n  {conv}\n"
+                  f"Sonraki komutlarda bu yolu kullan.")
+            path = conv
+            tool, cmd = route(conv)
+        else:
+            print(f"[readeff] {os.path.splitext(path)[1]} eski/kapali ikili bicim ({human(os.path.getsize(path))}). "
+                  "Asagidaki `strings` ciktisi KAYIPLI (tablo/bicim yok).")
+            print("Kayipsiz okuma (kullaniciya sor, sormadan kurma): LibreOffice kur -> readeff.py otomatik cevirir "
+                  "(winget install --id TheDocumentFoundation.LibreOffice | apt install libreoffice-core | brew install --cask libreoffice); "
+                  ".msg: python -m pip install --user extract-msg; .xls: python -m pip install --user xlrd.")
+            tool, cmd = "textview", "strings"
     script = os.path.join(HERE, tool + ".py")
     print(f"[readeff] tur -> {tool}.py {cmd or ''}".rstrip())
     if only_which:
         print("Sonraki komutlar: " + NEXT.get(tool, "-"))
         return
-    sys.stdout.flush()
-    r = subprocess.run([sys.executable, "-P", script] + ([cmd] if cmd else []) + [path] + extra)
+    rc = cached_run([sys.executable, "-P", script] + ([cmd] if cmd else []) + [path] + extra,
+                    [tool, cmd or ""] + extra, path, no_cache)
     print(f"\n[readeff] betik klasoru: {HERE}   (calistir: python -P \"{script}\" ...)"
-          f"\n[readeff] sonraki: " + NEXT.get(tool, ""))
-    sys.exit(r.returncode)
+          f"\n[readeff] sonraki: " + NEXT.get(tool, "")
+          + "\n[readeff] probe bir OZETTIR, okuma sayilmaz. Tam okunanlari gormek: readeff.py coverage <f>; kayipsizlik: readeff.py verify <f>")
+    sys.exit(rc)
 
 
 if __name__ == "__main__":

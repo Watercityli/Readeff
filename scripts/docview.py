@@ -6,7 +6,9 @@ Formats: docx/docm/dotx, pptx/pptm, odt, odp, epub, html/htm/xhtml, rtf, eml, ip
   text  <file> [-r 3-7] [-s REGEX]   markdown text; -r = unit range (block/slide/chapter/cell), -s = section by heading
   find  <file> REGEX [-C 0]          matching blocks with indexes
   media <file> <newdir>              extract embedded images (docx/pptx/odt/epub) for visual reading
-Options: --outputs N (ipynb: chars kept per output, default 300), --links (keep URLs), --max-tokens N
+Options: --outputs N (ipynb: chars kept per output, default 300, 0 = all), --links (keep URLs), --max-tokens N
+Nothing is dropped silently: headers/footers, footnotes, comments, text boxes, chart values, SmartArt text,
+quoted e-mail history, forwarded messages and text attachments are all included; `readeff.py verify` checks it.
 """
 import argparse, email, json, os, re, sys, zipfile
 from email import policy
@@ -14,7 +16,7 @@ from html.parser import HTMLParser
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import emit, est_tokens, human, md_table, parse_range, read_text, decode_bytes, add_common_args, compress  # noqa: E402
+from _common import emit, est_tokens, human, md_table, parse_range, read_text, decode_bytes, add_common_args, compress, record, ranges_of, run as _run  # noqa: E402
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -26,6 +28,70 @@ TB = "{urn:oasis:names:tc:opendocument:xmlns:table:1.0}"
 DR = "{urn:oasis:names:tc:opendocument:xmlns:drawing:1.0}"
 OF = "{urn:oasis:names:tc:opendocument:xmlns:office:1.0}"
 SV = "{urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0}"
+C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+DGM = "{http://schemas.openxmlformats.org/drawingml/2006/diagram}"
+MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+
+
+def iter_nofb(el):
+    """Descendants of el, skipping mc:Fallback copies (they duplicate the mc:Choice content)."""
+    for ch in el:
+        if ch.tag == MC + "Fallback":
+            continue
+        yield ch
+        yield from iter_nofb(ch)
+
+
+def chart_block(z, part):
+    """Chart part -> ('table', 0, 'Grafik: ...' + series x categories table) so chart numbers are not lost."""
+    try:
+        root = ET.fromstring(z.read(part))
+    except Exception:
+        return ("img", 0, "grafik (okunamadi)")
+    title = " ".join(t.text or "" for t in root.iter(A + "t") if t.text and t.text.strip())[:120]
+    series, cats = [], []
+
+    def pts(el):
+        return {int(p.get("idx", i)): (p.findtext(C + "v") or "") for i, p in enumerate(el.iter(C + "pt"))} if el is not None else {}
+    for ser in root.iter(C + "ser"):
+        tx = ser.find(C + "tx")
+        name = " ".join(v.text or "" for v in tx.iter(C + "v")) if tx is not None else ""
+        name = name or " ".join(t.text or "" for t in tx.iter(A + "t")) if tx is not None else name
+        cat = pts(ser.find(C + "cat") if ser.find(C + "cat") is not None else ser.find(C + "xVal"))
+        val = pts(ser.find(C + "val") if ser.find(C + "val") is not None else ser.find(C + "yVal"))
+        series.append((name or f"seri{len(series)+1}", cat, val))
+        if len(cat) > len(cats):
+            cats = [cat.get(i, "") for i in range(max(cat) + 1)] if cat else cats
+    if not series:
+        return ("img", 0, f"grafik{': ' + title if title else ''} (seri verisi yok)")
+    n = max([len(cats)] + [max(v) + 1 for _, _, v in series if v])
+    rows = [["kategori"] + [s[0] for s in series]]
+    for i in range(n):
+        rows.append([cats[i] if i < len(cats) else i + 1] + [s[2].get(i, "") for s in series])
+    return ("table", 0, f"Grafik{': ' + title if title else ''}\n\n" + md_table(rows))
+
+
+def diagram_text(z, part):
+    try:
+        return [t.text.strip() for t in ET.fromstring(z.read(part)).iter(A + "t") if t.text and t.text.strip()]
+    except Exception:
+        return []
+
+
+def graphic_extras(z, el, relmap):
+    """Charts and SmartArt inside a drawing/graphicFrame -> blocks."""
+    out = []
+    for ch in el.iter(C + "chart"):
+        tgt = relmap.get(ch.get(R + "id"))
+        if tgt and tgt in z.namelist():
+            out.append(chart_block(z, tgt))
+    for ri in el.iter(DGM + "relIds"):
+        tgt = relmap.get(ri.get(R + "dm"))
+        if tgt and tgt in z.namelist():
+            txt = diagram_text(z, tgt)
+            if txt:
+                out.append(("li", 0, "SmartArt: " + " | ".join(txt)))
+    return out
 
 
 class Doc:
@@ -47,9 +113,11 @@ def clean_ws(s):
 # ---------------------------------------------------------------- DOCX
 def docx_par_text(p):
     out = []
-    for el in p.iter():
+    for el in iter_nofb(p):
         t = el.tag
-        if t == W + "t":
+        if t == W + "p":                     # nested paragraph (text box / shape text)
+            out.append(" ⏎ ")
+        elif t == W + "t":
             out.append(el.text or "")
         elif t == W + "tab":
             out.append("\t")
@@ -95,7 +163,8 @@ def read_docx(path):
     blocks = d.unit()
     docxml = z.read("word/document.xml")
     body = ET.fromstring(docxml).find(W + "body")
-    cnt = {"img": 0, "tbl": 0}
+    cnt = {"img": 0, "tbl": 0, "chart": 0}
+    drel = rels(z, "word/document.xml")
 
     def walk(parent):
         for el in parent:
@@ -113,9 +182,14 @@ def read_docx(path):
                     if np_ is not None:
                         il = np_.find(W + "ilvl")
                         li = int(il.get(W + "val")) if il is not None else 0
-                for dp in el.iter(WP + "docPr"):
-                    cnt["img"] += 1
-                    blocks.append(("img", 0, dp.get("descr") or dp.get("title") or dp.get("name") or ""))
+                extras = graphic_extras(z, el, drel)
+                cnt["chart"] += sum(1 for b in extras if b[0] == "table")
+                if not extras:
+                    for dp in iter_nofb(el):
+                        if dp.tag == WP + "docPr":
+                            cnt["img"] += 1
+                            blocks.append(("img", 0, dp.get("descr") or dp.get("title") or dp.get("name") or ""))
+                blocks.extend(extras)
                 txt = docx_par_text(el)
                 if not txt:
                     continue
@@ -137,7 +211,21 @@ def read_docx(path):
                 c = el.find(W + "sdtContent")
                 if c is not None:
                     walk(c)
+            elif el.tag == MC + "AlternateContent":
+                c = el.find(MC + "Choice")
+                if c is not None:
+                    walk(c)
+            elif el.tag != W + "sectPr" and len(el):
+                walk(el)                     # customXml, smartTag, ins/moveTo ... never drop unknown containers
     walk(body)
+    hf = []
+    for part in sorted(n for n in z.namelist() if re.match(r"word/(header|footer)\d*\.xml$", n)):
+        for p in ET.fromstring(z.read(part)).iter(W + "p"):
+            t = docx_par_text(p)
+            if t and t not in hf:
+                hf.append(t)
+    if hf:
+        blocks.append(("h", 2, "Ust/alt bilgi")); blocks.extend(("li", 0, t) for t in hf)
     for part, label in (("word/footnotes.xml", "Dipnotlar"), ("word/endnotes.xml", "Sonnotlar")):
         if part in z.namelist():
             notes = []
@@ -158,7 +246,8 @@ def read_docx(path):
         if cs:
             blocks.append(("h", 2, "Yorumlar")); blocks.extend(cs)
     d.meta.update(office_meta(z))
-    d.notes.append(f"tablo={cnt['tbl']} gorsel={cnt['img']} izlenen-silme={'var' if b'<w:del ' in docxml else 'yok'}")
+    d.notes.append(f"tablo={cnt['tbl']} gorsel={cnt['img']} grafik={cnt['chart']} "
+                   f"izlenen-silme={'var (silinen metin gosterilmez)' if b'<w:del ' in docxml else 'yok'}")
     return d
 
 
@@ -194,6 +283,7 @@ def read_pptx(path):
     cnt = {"img": 0, "chart": 0, "tbl": 0}
     for sp in order:
         root = ET.fromstring(z.read(sp))
+        srel = rels(z, sp)
         state = {"title": None}
         blocks = []
 
@@ -203,7 +293,7 @@ def read_pptx(path):
                 if tag == P + "sp":
                     ph = el.find(f"{P}nvSpPr/{P}nvPr/{P}ph")
                     phtype = ph.get("type") if ph is not None else None
-                    if phtype in ("sldNum", "dt", "ftr"):
+                    if phtype in ("sldNum", "dt"):
                         continue
                     paras = []
                     for p in el.iter(A + "p"):
@@ -224,9 +314,14 @@ def read_pptx(path):
                         rows = [[" ".join(filter(None, (a_par_text(p) for p in tc.iter(A + "p")))) for tc in tr.findall(A + "tc")]
                                 for tr in tbl.findall(A + "tr")]
                         blocks.append(("table", 0, md_table(rows)))
-                    elif el.find(".//{http://schemas.openxmlformats.org/drawingml/2006/chart}chart") is not None:
-                        cnt["chart"] += 1
-                        blocks.append(("img", 0, "grafik (chart): degerler icin slaydi gorsel oku"))
+                    else:
+                        extras = graphic_extras(z, el, srel)
+                        cnt["chart"] += sum(1 for b in extras if b[0] == "table")
+                        blocks.extend(extras)
+                elif tag == MC + "AlternateContent":
+                    c = el.find(MC + "Choice")
+                    if c is not None:
+                        walk(c)
                 elif tag == P + "pic":
                     cnt["img"] += 1
                     c = el.find(f"{P}nvPicPr/{P}cNvPr")
@@ -458,6 +553,8 @@ def html_blocks(text, links=False):
 def read_html(path, links=False):
     d = Doc("blok")
     blocks, title = html_blocks(read_text(path), links)
+    if title:
+        blocks = [("p", 0, f"Sayfa basligi (title): {title}")] + blocks
     d.units.append({"title": title, "blocks": blocks})
     if title:
         d.meta["title"] = title
@@ -495,8 +592,7 @@ def read_epub(path, links=False):
 
 
 # ---------------------------------------------------------------- RTF
-RTF_DEST = {"fonttbl", "colortbl", "stylesheet", "info", "pict", "header", "footer", "headerl", "headerr", "footerl",
-            "footerr", "object", "themedata", "colorschememapping", "latentstyles", "datastore", "listtable",
+RTF_DEST = {"fonttbl", "colortbl", "stylesheet", "info", "pict", "objdata", "themedata", "colorschememapping", "latentstyles", "datastore", "listtable",
             "listoverridetable", "rsidtbl", "generator", "xmlnstbl", "mmathPr", "filetbl", "revtbl", "pgdsctbl"}
 RTF_TOK = re.compile(r"\\([a-zA-Z]+)(-?\d+)? ?|\\'([0-9a-fA-F]{2})|\\([^a-zA-Z])|([{}])|[\r\n]+|(.)", re.S)
 
@@ -580,23 +676,54 @@ def read_eml(path, links=False):
         if msg[h]:
             d.meta[h] = str(msg[h])
     blocks = d.unit("E-posta")
-    body = msg.get_body(preferencelist=("plain", "html"))
-    if body is not None:
-        content = body.get_content()
-        if body.get_content_subtype() == "html":
-            blocks.extend(html_blocks(content, links)[0])
-        else:
-            lines = content.splitlines()
-            quoted = sum(1 for l in lines if l.startswith(">"))
-            keep = "\n".join(l for l in lines if not l.startswith(">"))
-            blocks.extend(("p", 0, clean_ws(p.replace("\n", " "))) for p in re.split(r"\n\s*\n", keep) if p.strip())
-            if quoted:
-                d.notes.append(f"alinti (>) satirlari atlandi: {quoted}")
-    att = [(a.get_filename(), a.get_content_type(), len(a.get_payload(decode=True) or b"")) for a in msg.iter_attachments()]
+    for h, lab in (("From", "Kimden"), ("To", "Kime"), ("Cc", "Bilgi"), ("Date", "Tarih"), ("Subject", "Konu")):
+        if msg[h]:
+            blocks.append(("p", 0, f"{lab}: {msg[h]}"))
+    eml_body(msg, blocks, d, links)
+    att = []
+    for part in msg.iter_attachments():
+        ct = part.get_content_type()
+        if ct == "message/rfc822":
+            inner = part.get_payload()[0] if isinstance(part.get_payload(), list) else part.get_payload()
+            blocks.append(("h", 2, f"Iletilen ileti: {inner.get('Subject', '')} ({inner.get('From', '')} -> {inner.get('To', '')}, {inner.get('Date', '')})"))
+            eml_body(inner, blocks, d, links)
+            continue
+        data = part.get_payload(decode=True) or b""
+        att.append((part.get_filename(), ct, len(data)))
+        if ct.startswith("text/") and len(data) <= 20000:
+            txt = decode_bytes(data)[0]
+            blocks.append(("h", 3, f"Ek icerigi: {part.get_filename()}"))
+            if ct == "text/html":
+                blocks.extend(html_blocks(txt, links)[0])
+            else:
+                blocks.append(("pre", 0, "```\n" + txt.strip() + "\n```"))
     if att:
         blocks.append(("h", 2, "Ekler"))
         blocks.extend(("li", 0, f"{n} ({t}, {human(s)})") for n, t, s in att)
+        d.notes.append("ekleri kaydetmek icin: docview.py media <eml> <bos-klasor>")
     return d
+
+
+def eml_body(msg, blocks, d, links):
+    body = msg.get_body(preferencelist=("plain", "html"))
+    if body is None:
+        return
+    content = body.get_content()
+    if body.get_content_subtype() == "html":
+        blocks.extend(html_blocks(content, links)[0])
+        return
+    quoted = 0
+    for para in re.split(r"\n\s*\n", content):
+        ls = [l for l in para.splitlines() if l.strip()]
+        if not ls:
+            continue
+        if all(l.lstrip().startswith(">") for l in ls):
+            quoted += len(ls)
+            blocks.append(("quote", 0, clean_ws(" ".join(re.sub(r"^\s*(>\s?)+", "", l) for l in ls))))
+        else:
+            blocks.append(("p", 0, clean_ws(" ".join(ls))))
+    if quoted:
+        d.notes.append(f"alinti gecmisi: {quoted} satir ('>' bloklari olarak dahil)")
 
 
 # ---------------------------------------------------------------- IPYNB
@@ -617,7 +744,7 @@ def read_ipynb(path, outlen=300):
                     blocks.append(("h", len(m.group(1)), m.group(2).strip()))
                     title = title or m.group(2).strip()
                 elif line.strip():
-                    blocks.append(("p", 0, line.strip()))
+                    blocks.append(("p", 0, line.rstrip()))
         elif ct == "code":
             blocks.append(("pre", 0, f"```{lang}\n{src}\n```"))
             title = (src.strip().splitlines() or [""])[0][:60]
@@ -631,12 +758,15 @@ def read_ipynb(path, outlen=300):
                     if imgs:
                         img_out += 1
                         blocks.append(("img", 0, f"cikti gorseli {imgs[0]} ({human(len(str(data[imgs[0]])))})"))
-                    tp = data.get("text/plain", "")
-                    t = "".join(tp) if isinstance(tp, list) else tp
+                    tp = data.get("text/plain") or data.get("text/markdown") or data.get("application/json") or ""
+                    if not tp and data.get("text/html"):
+                        h = data["text/html"]
+                        tp = "\n".join(b[2] for b in html_blocks("".join(h) if isinstance(h, list) else h, False)[0])
+                    t = "".join(tp) if isinstance(tp, list) else (tp if isinstance(tp, str) else json.dumps(tp, ensure_ascii=False))
                 elif ot == "error":
                     t = f"{o.get('ename')}: {o.get('evalue')}"
                 if t.strip():
-                    if len(t) > outlen:
+                    if outlen and len(t) > outlen:
                         big_out += 1
                         t = t[:outlen] + f" … [+{len(t)-outlen} karakter; --outputs ile artir]"
                     blocks.append(("out", 0, t.rstrip()))
@@ -786,18 +916,28 @@ def section_blocks(doc, rx):
 
 def cmd_text(a):
     doc = load(a.file, a)
+    fl = flat(doc)
     if a.section:
         sel = section_blocks(doc, a.section)
         if not sel:
             sys.exit("Bolum bulunamadi; basliklar icin probe kullan.")
         out = render(doc, blocks=sel)
+        blocks = sel
     elif a.range:
         unitwise = doc.unit_name != "blok"
-        sel = set(parse_range(a.range, len(doc.units) if unitwise else len(flat(doc))))
+        sel = set(parse_range(a.range, len(doc.units) if unitwise else len(fl)))
         out = render(doc, units=sel) if unitwise else render(doc, blocks=sel)
+        blocks = {g for ui, g, *_ in fl if ui in sel} if unitwise else sel
     else:
         out = render(doc)
-    emit(out, a.max_tokens, hint="-r ile aralik ya da -s ile bolum sec")
+        blocks = {g for _, g, *_ in fl}
+    if emit(out, a.max_tokens, hint="-r ile aralik ya da -s ile bolum sec") and "--outputs ile artir]" not in out:
+        if doc.unit_name != "blok":
+            units = {ui for ui, g, *_ in fl if g in blocks}
+            full = {ui for ui in units if all(g in blocks for u2, g, *_ in fl if u2 == ui)}
+            record(a.file, doc.unit_name, ranges_of(full), len(doc.units))
+        else:
+            record(a.file, "blok", ranges_of(blocks), len(fl))
 
 
 def cmd_find(a):
@@ -821,10 +961,26 @@ def cmd_find(a):
 
 
 def cmd_media(a):
-    if not zipfile.is_zipfile(a.file):
-        sys.exit("Bu bicimde gomulu medya yok (zip tabanli degil).")
     if os.path.exists(a.outdir) and os.listdir(a.outdir):
         sys.exit("Hedef klasor bos olmali.")
+    if a.file.lower().endswith(".eml"):
+        with open(a.file, "rb") as f:
+            msg = email.message_from_binary_file(f, policy=policy.default)
+        os.makedirs(a.outdir, exist_ok=True)
+        n = 0
+        for part in msg.walk():
+            fn = part.get_filename()
+            if not fn or part.is_multipart():
+                continue
+            n += 1
+            dest = os.path.join(a.outdir, f"{n:02d}_" + re.sub(r"[^\w.-]", "_", os.path.basename(fn)))
+            with open(dest, "wb") as f:
+                f.write(part.get_payload(decode=True) or b"")
+            print(f"{dest}  {human(os.path.getsize(dest))}  {part.get_content_type()}")
+        print(f"[{n} ek kaydedildi; her biri icin readeff.py <dosya>]")
+        return
+    if not zipfile.is_zipfile(a.file):
+        sys.exit("Bu bicimde gomulu medya yok (zip tabanli degil).")
     os.makedirs(a.outdir, exist_ok=True)
     z = zipfile.ZipFile(a.file)
     n = 0
@@ -854,7 +1010,7 @@ def main():
         p.set_defaults(f=fn)
     p = sp.add_parser("media"); p.add_argument("file"); p.add_argument("outdir"); p.set_defaults(f=cmd_media)
     a = ap.parse_args()
-    a.f(a)
+    _run(a.f, a)
 
 
 if __name__ == "__main__":

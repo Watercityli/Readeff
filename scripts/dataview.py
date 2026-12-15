@@ -15,7 +15,7 @@ from collections import Counter
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import emit, est_tokens, human, md_table, decode_bytes, add_common_args  # noqa: E402
+from _common import emit, est_tokens, human, md_table, decode_bytes, add_common_args, detect_encoding, run as _run  # noqa: E402
 
 csv.field_size_limit(min(sys.maxsize, 2**31 - 1))
 MAX_ROWS = 2_000_000
@@ -80,6 +80,7 @@ def load_csv(path, a):
         except csv.Error:
             first = text_sample.splitlines()[0] if text_sample else ""
             delim = max(",;\t|", key=first.count)
+    enc = detect_encoding(path)
     enc = "utf-8-sig" if enc == "utf-8" else enc
     with open(path, encoding=enc, errors="replace", newline="") as f:
         rd = csv.reader(f, delimiter=delim)
@@ -131,7 +132,7 @@ def xlsx_sheets(path):
 
 
 def xlsx_rows(z, part, shared, datefmt, info):
-    rows, formulas, merged = [], 0, 0
+    rows, formulas, merged, dates = [], 0, 0, 0
     epoch = dt.datetime(1899, 12, 30)
     with z.open(part) as f:
         for ev, el in ET.iterparse(f, events=("end",)):
@@ -159,7 +160,8 @@ def xlsx_rows(z, part, shared, datefmt, info):
                             si = int(c.get("s", 0))
                             if num is not None and si < len(datefmt) and datefmt[si] and 0 < num < 2958466:
                                 d = epoch + dt.timedelta(days=float(num))
-                                val = d.strftime("%Y-%m-%d" if d.time() == dt.time() else "%Y-%m-%d %H:%M")
+                                val = d.strftime("%Y-%m-%d" if d.time() == dt.time() else "%Y-%m-%d %H:%M:%S")
+                                dates += 1
                             elif num is not None:
                                 val = num
                     if val is not None and val != "":
@@ -176,6 +178,8 @@ def xlsx_rows(z, part, shared, datefmt, info):
     while rows and not rows[-1]:
         rows.pop()
     info["formul"] = formulas
+    if dates:
+        info["tarih-hucre"] = dates
     if merged:
         info["birlesik-hucre"] = merged
     return rows
@@ -211,7 +215,7 @@ def load_xlsx(path, a, all_sheets=False):
         info = {}
         h, b = split_header(xlsx_rows(z, part, shared, datefmt, info))
         out[name] = (h, b, info)
-    summary = []
+    summary, comments = [], []
     for name, part, state in sheets:
         try:
             with z.open(part) as f:
@@ -227,8 +231,17 @@ def load_xlsx(path, a, all_sheets=False):
             rr = z.read(relp).decode("utf-8", "replace")
             extras += " [cizim/grafik]" if "drawing" in rr else ""
             extras += " [pivot]" if "pivotTable" in rr else ""
+            for tgt in re.findall(r'Target="([^"]*comments[^"]*)"', rr):
+                cp = os.path.normpath(os.path.join(d_, tgt)).replace("\\", "/")
+                if cp in z.namelist():
+                    for cm in ET.fromstring(z.read(cp)).iter(S_NS + "comment"):
+                        comments.append([name, cm.get("ref"), "".join(t.text or "" for t in cm.iter(S_NS + "t")).strip()])
         summary.append(f"{name} ({dim}){' gizli' if state != 'visible' else ''}{extras}")
+    if comments:
+        out["_yorumlar"] = (["sayfa", "hucre", "yorum"], comments, {})
     h, b, info = out[pick]
+    if comments:
+        info["hucre-yorumu"] = f"{len(comments)} (sql: SELECT * FROM yorumlar)"
     info["sayfalar"] = "; ".join(summary)
     info["secili-sayfa"] = pick
     return h, b, info, out
@@ -742,7 +755,7 @@ def main():
     p = P("sql", cmd_sql); p.add_argument("query"); p.add_argument("--limit", type=int, default=50)
     p = P("get", cmd_get); p.add_argument("path"); p.add_argument("--limit", type=int, default=50)
     a = ap.parse_args()
-    a.f(a)
+    _run(a.f, a)
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ import argparse, os, re, sys
 from collections import Counter, deque, OrderedDict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import emit, human, decode_bytes, add_common_args  # noqa: E402
+from _common import emit, human, decode_bytes, add_common_args, record, detect_encoding, run as _run  # noqa: E402
 
 LEVEL_RE = re.compile(r"\b(FATAL|CRITICAL|CRIT|ERROR|ERR|SEVERE|WARNING|WARN|NOTICE|INFO|DEBUG|TRACE|VERBOSE)\b|level=(\w+)", re.I)
 LEVEL_NORM = {"WARNING": "WARN", "ERR": "ERROR", "CRIT": "CRITICAL", "SEVERE": "ERROR"}
@@ -35,9 +35,7 @@ RST_UL = re.compile(r"^([=\-~^\"'`#*+])\1{2,}\s*$")
 
 
 def open_text(path):
-    with open(path, "rb") as f:
-        head = f.read(65536)
-    _, enc = decode_bytes(head)
+    enc = detect_encoding(path)          # whole-file check: no silent U+FFFD replacement
     return open(path, encoding=enc, errors="replace", newline=None), enc
 
 
@@ -154,7 +152,8 @@ def cmd_lines(a):
         if e and i > e:
             break
         out.append(f"{i}\t{l}")
-    emit("\n".join(out), a.max_tokens)
+    if emit("\n".join(out), a.max_tokens) and out:
+        record(a.file, "satir", [(s, s + len(out) - 1)])
 
 
 def cmd_head(a):
@@ -163,14 +162,16 @@ def cmd_head(a):
         if i > a.n:
             break
         out.append(f"{i}\t{l}")
-    emit("\n".join(out), a.max_tokens)
+    if emit("\n".join(out), a.max_tokens) and out:
+        record(a.file, "satir", [(1, len(out))])
 
 
 def cmd_tail(a):
     dq = deque(maxlen=a.n)
     for i, l in iter_lines(a.file):
         dq.append(f"{i}\t{l}")
-    emit("\n".join(dq), a.max_tokens)
+    if emit("\n".join(dq), a.max_tokens) and dq:
+        record(a.file, "satir", [(int(dq[0].split("\t", 1)[0]), int(dq[-1].split("\t", 1)[0]))])
 
 
 def grep_file(path, rx, A, B, limit, width, prefix=""):
@@ -291,7 +292,8 @@ def cmd_section(a):
             break
         out.append(l)
         last = i
-    emit(f"[L{tgt[0]}-{last}]\n" + "\n".join(out), a.max_tokens)
+    if emit(f"[L{tgt[0]}-{last}]\n" + "\n".join(out), a.max_tokens):
+        record(a.file, "satir", [(tgt[0], last)])
 
 
 def cmd_strings(a):
@@ -347,7 +349,7 @@ def main():
         sys.exit(f"'{a.file}' bir klasor; '{a.cmd}' dosya ister. Klasorde arama: textview.py grep <klasor> REGEX [-g '*.ts']; "
                  f"genel bakis: readeff.py <klasor> ya da codemap.py <klasor>")
     try:
-        a.f(a)
+        _run(a.f, a)
     except (OSError, UnicodeError) as e:
         sys.exit(f"Okunamadi: {a.file}: {e}")
 

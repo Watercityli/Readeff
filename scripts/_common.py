@@ -64,6 +64,28 @@ def decode_bytes(b):
         return b.decode("cp1254", "replace"), "cp1254"
 
 
+def detect_encoding(path):
+    """Encoding valid for the WHOLE file (not just its head): BOM, else utf-8 if every byte decodes, else cp1254."""
+    import codecs
+    with open(path, "rb") as f:
+        head = f.read(4)
+        if head[:3] == b"\xef\xbb\xbf":
+            return "utf-8-sig"
+        if head[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            return "utf-16"
+        f.seek(0)
+        dec = codecs.getincrementaldecoder("utf-8")()
+        try:
+            while True:
+                chunk = f.read(1 << 20)
+                if not chunk:
+                    dec.decode(b"", final=True)
+                    return "utf-8"
+                dec.decode(chunk)
+        except UnicodeDecodeError:
+            return "cp1254"
+
+
 def read_text(path, limit=None):
     with open(path, "rb") as f:
         b = f.read(limit) if limit else f.read()
@@ -77,18 +99,21 @@ def is_binary_bytes(b):
 
 
 def emit(text, max_tokens=DEFAULT_MAX_TOKENS, hint="daha fazlasi icin --max-tokens artir veya araligi daralt"):
-    """Print text but cap at ~max_tokens; always report size."""
+    """Print text but cap at ~max_tokens; always report size. Returns True if everything was shown."""
     t = est_tokens(text)
     if max_tokens and t > max_tokens:
         cut = int(max_tokens * 3.5)
         nl = text.rfind("\n", 0, cut)
         cut = nl if nl > cut * 0.8 else cut
         print(text[:cut])
-        print(f"\n[KESILDI: ~{max_tokens}/{t} token gosterildi; {hint}]")
-    else:
-        print(text)
-        sys.stdout.flush()
-        print(f"[~{t} token]", file=sys.stderr)
+        shown = text[:cut].count("\n") + 1
+        print(f"\n[KESILDI: ~{max_tokens}/{t} token gosterildi ({shown}/{text.count(chr(10)) + 1} cikti satiri); "
+              f"geri kalan GOSTERILMEDI, kapsama defterine islenmedi; {hint}]")
+        return False
+    print(text)
+    sys.stdout.flush()
+    print(f"[~{t} token]", file=sys.stderr)
+    return True
 
 
 def md_table(rows, max_cell=60):
@@ -108,6 +133,101 @@ def md_table(rows, max_cell=60):
         if i == 0:
             out.append("|" + "---|" * w)
     return "\n".join(out)
+
+
+# ---------- state: coverage ledger ----------
+def state_dir(sub=""):
+    d = os.environ.get("READEFF_STATE") or os.path.join(os.path.expanduser("~"), ".cache", "readeff")
+    d = os.path.join(d, sub) if sub else d
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def file_key(path, *extra):
+    """Stable id of a file *version* (path + size + mtime): edits invalidate coverage and cache."""
+    import hashlib
+    ap = os.path.abspath(path)
+    st = os.stat(ap)
+    raw = "|".join([os.path.normcase(ap), str(st.st_size), str(int(st.st_mtime))] + [str(x) for x in extra])
+    return hashlib.sha1(raw.encode("utf-8", "replace")).hexdigest()[:20]
+
+
+def merge_ranges(rs):
+    out = []
+    for a, b in sorted((int(a), int(b)) for a, b in rs):
+        if out and a <= out[-1][1] + 1:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return out
+
+
+def ranges_of(nums):
+    return merge_ranges((n, n) for n in nums)
+
+
+def record(path, unit, ranges, total=None):
+    """Remember which parts of a file were shown in full (for `readeff.py coverage`). Never fails the caller."""
+    if os.environ.get("READEFF_NO_LEDGER") or not ranges:
+        return
+    try:
+        import json
+        fn = os.path.join(state_dir("coverage"), file_key(path) + ".json")
+        d = {"path": os.path.abspath(path), "units": {}}
+        if os.path.exists(fn):
+            with open(fn, encoding="utf-8") as f:
+                d = json.load(f)
+        u = d["units"].setdefault(unit, {"read": [], "total": None})
+        u["read"] = merge_ranges(u["read"] + [list(r) for r in ranges])
+        if total:
+            u["total"] = total
+        with open(fn, "w", encoding="utf-8") as f:
+            json.dump(d, f)
+    except Exception:
+        pass
+
+
+def load_coverage(path):
+    import json
+    fn = os.path.join(state_dir("coverage"), file_key(path) + ".json")
+    if not os.path.exists(fn):
+        return None, fn
+    with open(fn, encoding="utf-8") as f:
+        return json.load(f), fn
+
+
+def unread(read, total):
+    gaps, nxt = [], 1
+    for a, b in merge_ranges(read):
+        if a > nxt:
+            gaps.append([nxt, min(a - 1, total)])
+        nxt = max(nxt, b + 1)
+    if total and nxt <= total:
+        gaps.append([nxt, total])
+    return gaps
+
+
+def fmt_ranges(rs):
+    return ",".join(str(a) if a == b else f"{a}-{b}" for a, b in rs) or "-"
+
+
+def run(fn, a, path=None):
+    """Call a sub-command; turn I/O and format errors into one clear line instead of a traceback."""
+    import zipfile
+    try:
+        return fn(a)
+    except BrokenPipeError:
+        pass
+    except (zipfile.BadZipFile, OSError, UnicodeError, ValueError, KeyError) as e:
+        p = path or getattr(a, "file", None) or getattr(a, "pdf", None) or getattr(a, "path", None) or ""
+        extra = ""
+        einval = any(isinstance(x, OSError) and getattr(x, "errno", None) == 22 for x in (e, e.__context__))
+        if einval:
+            extra = (" (dosyanin icerigi diskte yok: OneDrive/iCloud 'yalnizca bulutta' yer tutucusu olabilir -> "
+                     "once cihaza indir, ornegin sag tik > 'Bu cihazda her zaman tut')")
+        elif isinstance(e, zipfile.BadZipFile):
+            extra = " (zip tabanli bir Office/epub dosyasi degil ya da bozuk/sifreli; readeff.py which ile turune bak)"
+        sys.exit(f"[readeff] okunamadi: {p}: {type(e).__name__}: {e}{extra}")
 
 
 def add_common_args(p):

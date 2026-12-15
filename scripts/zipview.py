@@ -7,6 +7,8 @@
   extract <arc> <outdir> [-g pattern ...]        safe extract (blocks ../ and absolute paths) into a NEW dir
 """
 import argparse, fnmatch, os, re, sys, tarfile, zipfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import run as _run  # noqa: E402
 from collections import Counter, defaultdict
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -189,7 +191,7 @@ def main():
     p = sp.add_parser("extract"); p.add_argument("arc"); p.add_argument("outdir"); p.add_argument("-g", "--glob", nargs="*")
     p.set_defaults(f=cmd_extract)
     a = ap.parse_args()
-    a.f(a)
+    _run(a.f, a)
 
 
 if __name__ == "__main__":

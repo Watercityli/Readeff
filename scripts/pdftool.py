@@ -7,9 +7,15 @@ Subcommands:
   text   <pdf> [-p 3-7,10] [--raw]   cleaned text of pages (page markers, no headers/footers)
   find   <pdf> <regex> [-C 1]        which pages match, with short context
   chunk  <pdf> <outdir> [-n 15]      write cleaned text in N-page chunk files (for sub-agents)
-  render <pdf> <page> <out.png> [--clip x0,y0,x1,y1] [--zoom 1.5]   (PyMuPDF only)
+  render <pdf> <page> <out.png> [--clip x0,y0,x1,y1] [--zoom 1.5]   page (region) -> PNG for visual reading
+                                     (PyMuPDF, else poppler pdftoppm)
+  ocr    <pdf> [-p 3-5] [-l tur+eng]  text of scanned pages via tesseract (needs a renderer + tesseract)
+  text   ... --tables                 also PyMuPDF table detection -> markdown tables (if PyMuPDF installed)
+Nothing is dropped silently: repeated header/footer lines are listed by `probe` and kept with --raw.
 """
 import argparse, os, re, shutil, subprocess, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import run as _run, emit, record, ranges_of, add_common_args  # noqa: E402
 from collections import Counter
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -69,24 +75,73 @@ def norm_line(l):
     return re.sub(r"\d+", "#", l.strip().lower())
 
 
+ZONE = 3   # header/footer zone: first/last N non-empty lines of a page
+
+
+def zone_idx(lines):
+    ne = [i for i, l in enumerate(lines) if l.strip()]
+    return set(ne[:ZONE] + ne[-ZONE:]) if len(ne) > 2 * ZONE else set()
+
+
 def repeated_lines(pages):
-    """Header/footer lines: digit-normalized lines in first/last 3 lines of >=40% of pages."""
+    """Header/footer lines: short digit-normalized lines found in the first/last 3 lines of >=40% of pages.
+    Pages with too few lines to tell header from body never vote, and long lines are never candidates,
+    so body text that only differs by numbers is not mistaken for a footer."""
     if len(pages) < 4:
         return frozenset()
     c = Counter()
     for p in pages:
-        ls = [l for l in p.splitlines() if l.strip()]
-        for l in set(norm_line(x) for x in ls[:3] + ls[-3:]):
-            c[l] += 1
+        ls = p.splitlines()
+        for l in set(norm_line(ls[i]) for i in zone_idx(ls)):
+            if l and len(l) <= 80 and len(l.split()) <= 12:
+                c[l] += 1
     th = max(3, int(len(pages) * 0.4))
-    return frozenset(k for k, v in c.items() if v >= th and len(k) < 120)
+    return frozenset(k for k, v in c.items() if v >= th)
+
+
+def example_map(pages, drop):
+    """normalized key -> first real text of each dropped header/footer line."""
+    ex = {}
+    for p in pages:
+        ls = p.splitlines()
+        for i in sorted(zone_idx(ls)):
+            k = norm_line(ls[i])
+            if k in drop and k not in ex:
+                ex[k] = ls[i].strip()
+    return ex
+
+
+def dropped_examples(pages, drop):
+    """Dropped header/footer lines, each listed once instead of lost."""
+    ex = example_map(pages, drop)
+    return [ex[k] for k in sorted(ex)]
+
+
+def page_head(p, text, drop, ex=None):
+    """Page marker. A dropped header/footer line that is not exactly the listed example (page number,
+    chapter number, date...) is written here in full, so removing it from the body loses nothing."""
+    var = []
+    if drop:
+        ls = text.splitlines()
+        for i in sorted(zone_idx(ls)):
+            k = norm_line(ls[i])
+            if k in drop and (ex or {}).get(k) != ls[i].strip():
+                t = ls[i].strip()
+                var.append(t)
+    if not var:
+        return f"=== s.{p} ==="
+    if all(v.isdigit() for v in var):
+        return f"=== s.{p} (ust/alt bilgideki sayi: {', '.join(var)}) ==="
+    return f"=== s.{p} (ust/alt bilgi: {' | '.join(var)}) ==="
 
 
 def clean(text, drop=frozenset()):
     lines = []
-    for l in text.splitlines():
+    src = text.splitlines()
+    zone = zone_idx(src) if drop else set()
+    for i, l in enumerate(src):
         l = l.rstrip()
-        if drop and norm_line(l) in drop:
+        if i in zone and norm_line(l) in drop:
             continue
         lines.append(l)
     t = "\n".join(lines)
@@ -235,7 +290,7 @@ def cmd_probe(a):
     if tables:
         print(f"Tablo benzeri sayfalar (sezgisel): {compress(tables)}")
     if drop:
-        print(f"Ust/alt bilgi olarak atilacak tekrar eden satir: {len(drop)}")
+        print(f"Ust/alt bilgi olarak atilacak tekrar eden satir: {len(drop)}: " + " | ".join(dropped_examples(pages, drop)))
     tp = toc_pages(pages)
     if tp:
         print(f"Basili icindekiler sayfalari: {compress(tp)}  (gerekirse: text -p {compress(tp)})")
@@ -262,18 +317,93 @@ def cmd_text(a):
     pages = extract_pages(a.pdf, layout=a.layout)
     drop = frozenset() if a.raw else repeated_lines(pages)
     sel = parse_range(a.pages, len(pages))
+    tables = pdf_tables(a.pdf, sel) if a.tables else {}
+    exm = example_map(pages, drop)
     buf = []
     for p in sel:
         t = pages[p - 1].rstrip() if (a.raw or a.layout) else clean(pages[p - 1], drop)
-        buf.append(f"=== s.{p} ===\n{t}")
+        if not t.strip():
+            t = "[bu sayfada metin katmani yok: taranmis/gorsel olabilir -> ocr ya da render + Read]"
+        buf.append(f"{page_head(p, pages[p - 1], drop, exm)}\n{t}" + ("".join("\n\n" + m for m in tables.get(p, []))))
     out = "\n\n".join(buf)
+    if drop:
+        keys = {norm_line(l) for p in sel for l in pages[p - 1].splitlines()} & set(exm)
+        ex = [exm[k] for k in sorted(keys)]
+        if ex:
+            out += (f"\n\n[her sayfada tekrar eden {len(ex)} ust/alt bilgi satiri sayfalardan cikarildi (rakamlar sayfaya gore degisir); "
+                    f"bir kez burada: " + " | ".join(ex) + "; sayfa ici hali icin --raw]")
     if a.out:
         with open(a.out, "w", encoding="utf-8") as f:
             f.write(out)
         print(f"{len(sel)} sayfa -> {a.out}  (~{est_tokens(out)} token)")
-    else:
-        print(out)
-        print(f"\n[~{est_tokens(out)} token, {len(sel)} sayfa]", file=sys.stderr)
+    elif emit(out, a.max_tokens, hint="-p ile daha az sayfa sec ya da chunk kullan"):
+        record(a.pdf, "sayfa", ranges_of(sel), len(pages))
+
+
+def pdf_tables(pdf, sel):
+    fitz = try_import("fitz")
+    if not fitz:
+        print("[--tables icin PyMuPDF gerekli (sormadan kurma): python -m pip install --user pymupdf; "
+              "simdilik --layout dene]", file=sys.stderr)
+        return {}
+    res = {}
+    with fitz.open(pdf) as d:
+        for p in sel:
+            try:
+                for i, t in enumerate(d[p - 1].find_tables().tables, 1):
+                    res.setdefault(p, []).append(f"[tablo {i}, s.{p}]\n" + t.to_markdown())
+            except Exception as e:      # older PyMuPDF
+                res.setdefault(p, []).append(f"[tablo tespiti yapilamadi: {e}]")
+    return res
+
+
+def find_pdftoppm():
+    p = shutil.which("pdftoppm")
+    if p:
+        return p
+    for c in GIT_PDFTOTEXT:
+        c = c.replace("pdftotext", "pdftoppm")
+        if os.path.exists(c):
+            return c
+    return None
+
+
+def render_page(pdf, page, out, zoom=1.5, clip=None):
+    """Render one page (optionally a fractional clip x0,y0,x1,y1) to PNG. Returns (w, h)."""
+    fitz = try_import("fitz")
+    if fitz:
+        with fitz.open(pdf) as d:
+            pg = d[page - 1]
+            rect = None
+            if clip:
+                x0, y0, x1, y1 = clip
+                r = pg.rect
+                rect = fitz.Rect(r.x0 + x0 * r.width, r.y0 + y0 * r.height, r.x0 + x1 * r.width, r.y0 + y1 * r.height)
+            pix = pg.get_pixmap(matrix=fitz.Matrix(zoom, zoom), clip=rect)
+            pix.save(out)
+            return pix.width, pix.height
+    exe = find_pdftoppm()
+    if not exe:
+        sys.exit("render icin PyMuPDF ya da poppler pdftoppm gerekli (sormadan kurma): python -m pip install --user pymupdf "
+                 "| apt install poppler-utils | brew install poppler. Kurulum yoksa: Read pages=N ile sayfayi gorsel oku.")
+    base = os.path.splitext(out)[0]
+    subprocess.run([exe, "-png", "-r", str(int(72 * zoom)), "-f", str(page), "-l", str(page), "-singlefile", pdf, base], check=True)
+    if clip:
+        try:
+            from PIL import Image
+            im = Image.open(base + ".png")
+            w, h = im.size
+            x0, y0, x1, y1 = clip
+            im.crop((int(x0 * w), int(y0 * h), int(x1 * w), int(y1 * h))).save(out)
+        except ImportError:
+            print("[--clip icin Pillow gerekli; tam sayfa kaydedildi]", file=sys.stderr)
+    elif base + ".png" != out:
+        os.replace(base + ".png", out)
+    try:
+        from PIL import Image
+        return Image.open(out).size
+    except Exception:
+        return 0, 0
 
 
 def cmd_find(a):
@@ -297,10 +427,15 @@ def cmd_chunk(a):
     pages = extract_pages(a.pdf)
     drop = repeated_lines(pages)
     os.makedirs(a.outdir, exist_ok=True)
+    exm = example_map(pages, drop)
     n = len(pages)
     for s in range(1, n + 1, a.n):
         e = min(s + a.n - 1, n)
-        txt = "\n\n".join(f"=== s.{p} ===\n{clean(pages[p-1], drop)}" for p in range(s, e + 1))
+        txt = "\n\n".join(f"{page_head(p, pages[p-1], drop, exm)}\n{clean(pages[p-1], drop)}" for p in range(s, e + 1))
+        keys = {norm_line(l) for p in range(s, e + 1) for l in pages[p - 1].splitlines()} & set(exm)
+        ex = [exm[k] for k in sorted(keys)]
+        if ex:
+            txt += "\n\n[sayfalardan cikarilan tekrar eden ust/alt bilgi, bir kez: " + " | ".join(ex) + "]"
         fn = os.path.join(a.outdir, f"p{s:04d}-{e:04d}.txt")
         with open(fn, "w", encoding="utf-8") as f:
             f.write(txt)
@@ -308,19 +443,34 @@ def cmd_chunk(a):
 
 
 def cmd_render(a):
-    fitz = try_import("fitz")
-    if not fitz:
-        sys.exit("render icin PyMuPDF gerekli: python -m pip install --user pymupdf (kullaniciya sormadan kurma)")
-    with fitz.open(a.pdf) as d:
-        pg = d[a.page - 1]
-        clip = None
-        if a.clip:  # fractions 0..1 of page: x0,y0,x1,y1
-            x0, y0, x1, y1 = map(float, a.clip.split(","))
-            r = pg.rect
-            clip = fitz.Rect(r.x0 + x0 * r.width, r.y0 + y0 * r.height, r.x0 + x1 * r.width, r.y0 + y1 * r.height)
-        pix = pg.get_pixmap(matrix=fitz.Matrix(a.zoom, a.zoom), clip=clip)
-        pix.save(a.out)
-        print(f"{a.out}  {pix.width}x{pix.height}px  (~{pix.width*pix.height//750} goruntu tokeni)")
+    clip = tuple(map(float, a.clip.split(","))) if a.clip else None   # fractions 0..1 of page: x0,y0,x1,y1
+    w, h = render_page(a.pdf, a.page, a.out, a.zoom, clip)
+    print(f"{a.out}  {w}x{h}px  (~{w*h//750 if w else '?'} goruntu tokeni; imgview.py probe ile kontrol et)")
+
+
+def cmd_ocr(a):
+    tess = shutil.which("tesseract") or next((c for c in (r"C:\Program Files\Tesseract-OCR\tesseract.exe",) if os.path.exists(c)), None)
+    if not tess:
+        sys.exit("OCR icin tesseract gerekli (sormadan kurma): winget install --id UB-Mannheim.TesseractOCR | "
+                 "apt install tesseract-ocr tesseract-ocr-tur | brew install tesseract tesseract-lang. "
+                 "Kurulum yoksa: Read pages=N ile sayfalari gorsel oku (alt agent'a ver).")
+    import tempfile
+    n = len(extract_pages(a.pdf))
+    sel = parse_range(a.pages, n)
+    buf = []
+    with tempfile.TemporaryDirectory() as td:
+        for p in sel:
+            img = os.path.join(td, f"p{p}.png")
+            render_page(a.pdf, p, img, zoom=300 / 72)
+            r = subprocess.run([tess, img, "-", "-l", a.lang], capture_output=True)
+            buf.append(f"=== s.{p} (OCR) ===\n" + r.stdout.decode("utf-8", "replace").strip())
+    out = "\n\n".join(buf)
+    if a.out:
+        with open(a.out, "w", encoding="utf-8") as f:
+            f.write(out)
+        print(f"{len(sel)} sayfa OCR -> {a.out}")
+    elif emit(out, a.max_tokens):
+        record(a.pdf, "sayfa", ranges_of(sel), n)
 
 
 def main():
@@ -332,7 +482,8 @@ def main():
     p = sp.add_parser("text"); p.add_argument("pdf"); p.add_argument("-p", "--pages")
     p.add_argument("--raw", action="store_true"); p.add_argument("--layout", action="store_true",
                    help="sutun hizasini koru (tablolar icin)")
-    p.add_argument("-o", "--out"); p.set_defaults(f=cmd_text)
+    p.add_argument("--tables", action="store_true", help="PyMuPDF ile tablo tespiti (kuruluysa)")
+    p.add_argument("-o", "--out"); add_common_args(p); p.set_defaults(f=cmd_text)
     p = sp.add_parser("find"); p.add_argument("pdf"); p.add_argument("regex")
     p.add_argument("-C", type=int, default=1); p.add_argument("--max-per-page", type=int, default=3)
     p.set_defaults(f=cmd_find)
@@ -340,8 +491,10 @@ def main():
     p.set_defaults(f=cmd_chunk)
     p = sp.add_parser("render"); p.add_argument("pdf"); p.add_argument("page", type=int); p.add_argument("out")
     p.add_argument("--clip"); p.add_argument("--zoom", type=float, default=1.5); p.set_defaults(f=cmd_render)
+    p = sp.add_parser("ocr"); p.add_argument("pdf"); p.add_argument("-p", "--pages"); p.add_argument("-l", "--lang", default="tur+eng")
+    p.add_argument("-o", "--out"); add_common_args(p); p.set_defaults(f=cmd_ocr)
     a = ap.parse_args()
-    a.f(a)
+    _run(a.f, a)
 
 
 if __name__ == "__main__":

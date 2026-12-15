@@ -1,6 +1,6 @@
 ---
 name: readeff
-description: Use whenever a file or folder must be read or understood and it is bigger than a quick glance - PDF, Word/PowerPoint/OpenDocument/EPUB/HTML/RTF, Excel/CSV/JSON/YAML/XML/SQLite/Parquet, logs and long text/markdown, code files and codebases, images/screenshots, zip/tar archives, e-mails (.eml), Jupyter notebooks, media or unknown binaries. Gets structure and stats first, then reads only the needed pages, sections, rows, line ranges or image regions, cutting tokens by 85-99% without losing content.
+description: Use whenever a file or folder must be read or understood and it is bigger than a quick glance - PDF, Word/PowerPoint/OpenDocument/EPUB/HTML/RTF, Excel/CSV/JSON/YAML/XML/SQLite/Parquet, logs and long text/markdown, code files and codebases, images/screenshots, zip/tar archives, e-mails (.eml), Jupyter notebooks, media or unknown binaries; also several small files at once (cat/bundle). Gets structure and stats first, then reads only the needed pages, sections, rows, line ranges or image regions, cutting tokens by 85-99% without losing content (verify + coverage ledger).
 ---
 
 # Readeff: her dosyayı az token ile, eksiksiz oku
@@ -26,19 +26,43 @@ python -P "$RE\readeff.py" "C:\yol\dosya.uzanti"
 `readeff.py` önce dosyanın ilk baytlarına, sonra uzantısına bakar. Doğru aracı çağırır, ucuz bir özet basar ve en sonda **betik klasörünün tam yolunu** ve **"sonraki:"** satırında uygun takip komutlarını gösterir. Sonraki komutları o klasördeki betiklerle çalıştır.
 - `readeff.py which <dosya>` yalnızca hangi aracın uyduğunu söyler.
 - `readeff.py tok <dosya|->` token sayar.
+- `readeff.py cat <f1> <f2> ...` / `readeff.py bundle <klasör> -g '*.ts'`: **birçok küçük dosyayı tek çağrıda** okur (bkz. bölüm 1b).
+- `readeff.py coverage <dosya>`: hangi sayfa/satır/blok **eksiksiz gösterildi**, hangisi hiç okunmadı.
+- `readeff.py verify <dosya>`: readeff çıktısını bağımsız ham çıkarımla karşılaştırır; `KAYIP YOK` / `EKSIK VAR`.
+- 512 KB'den büyük dosyaların probe çıktısı önbelleğe alınır (yol+boyut+değişiklik zamanı; `--no-cache`).
 
 Kurallar:
 - Daima `python -P` kullan (çalışma klasöründeki yabancı `.py` dosyaları import edilmez).
 - Tüm komutlarda `-h` vardır.
 - Metin basan komutlar varsayılan olarak **~8000 token ile sınırlıdır**. Aşılırsa çıktı kesilir ve nasıl daraltılacağı yazılır. Gerçekten gerekiyorsa `--max-tokens N` ile artır (0 = sınırsız).
 
+## 1b. Küçük dosyalar: tek çağrı, kayıpsız sıkıştırma
+Birkaç küçük dosya (her biri ~300 satır altı) gerekiyorsa her birine ayrı Read yapma:
+```bash
+python -P "$RE/readeff.py" cat src/a.ts src/b.ts src/Panel.svelte      # verilen dosyalar
+python -P "$RE/readeff.py" bundle src/components -g '*.svelte,*.ts'    # klasördeki tüm küçük metin dosyaları (.gitignore'a uyar)
+```
+- Varsayılan sıkıştırma **kayıpsızdır**: yalnızca satır sonu boşlukları ve art arda boş satırlar (tek boş satıra) gider. Markdown'daki satır sonu çift boşluk korunur, `.diff/.patch` olduğu gibi verilir.
+- **Düzenleme yapacak ya da satır atıfı verecek isen `-n`** ekle (orijinal satır numaraları `12|...`).
+- `--max-tokens N` (vars. 12000) dolarsa sığmayan dosyalar **adlarıyla listelenir**, asla sessizce kesilmez. 64 KB'den büyük dosyalar da listelenir (önce harita).
+- İsteğe bağlı ve kayıplı: `--strip-license` (baştaki lisans yorumunu tek satır işarete indirir), `--minify-json`. Bunlarla gösterilen dosya kapsama defterine işlenmez.
+- Kazanç: 12 JS dosyası Read×12 = 26.4k → `cat` 19.3k token (%27), hem de tek çağrı.
+
+## 1c. İçerik kaybı yok: kurallar
+- Çıktı token sınırını aşarsa sonda `KESILDI ... GOSTERILMEDI` yazar. **Bu metni görürsen dosyanın tamamını okumuş sayma**; daralt ya da `--max-tokens` artır.
+- `probe`, `find`, `grep`, `templates` **özettir**, okuma sayılmaz. "Dosyanın tamamını oku/incele" denmişse sonunda `readeff.py coverage <f>` ile okunmayan aralık kalmadığını doğrula.
+- Chunk dosyalarını Read ile okuduysan işaretle: `readeff.py coverage <pdf> --mark 1-15 --unit sayfa`.
+- Bilerek atılan her şey çıktıda adıyla yazar: PDF'te her sayfada tekrar eden üst/alt bilgi sonda **bir kez** listelenir, değişen kısmı (sayfa no vb.) sayfa işaretinde kalır (`=== s.110 (ust/alt bilgideki sayi: 109) ===`); `--raw` hepsini sayfa içinde verir. Notebook çıktısı kısaltılırsa `[+N karakter; --outputs ile artir]` yazar (`--outputs 0` = tamamı). Silinmiş izlenen değişiklik (w:delText) gösterilmez.
+- Önemli bir belgede şüphe varsa `readeff.py verify <dosya>` çalıştır; eksik kelimeleri bağlamıyla gösterir.
+- Dosya bulut yer tutucusuysa (OneDrive "yalnızca bulutta") araç bunu söyler; kullanıcıdan dosyayı cihaza indirmesini iste.
+
 ## 2. Tür → araç → sonraki adım
 | Tür | Araç (`scripts/`) | Harita (`probe`) ne verir | Sonra |
 |---|---|---|---|
 | PDF | `pdftool.py` | sayfa sayısı, içindekiler/başlıklar (sayfa no), az metinli, tablo ve taranmış sayfalar | `find` → `text -p 3-7`; büyükse `chunk`; yalnızca sorunlu sayfa için Read `pages` |
 | docx, pptx, odt, odp, epub, html, rtf | `docview.py` | başlık ağacı (#blok ve bölüm boyutu) / slayt başlıkları / bölümler; tablo, görsel, not sayısı | `text -s "Başlık"` (bölüm), `text -r 3-7` (blok/slayt/bölüm), `find REGEX`, `media` |
-| eml | `docview.py` | kimden/kime/konu/tarih, gövde (alıntı geçmişi atılır), ek listesi | `text` |
-| ipynb | `docview.py` | hücre listesi; çıktılar kırpılır, base64 görseller atlanır | `text -r 1-5 --outputs 1000` |
+| eml | `docview.py` | kimden/kime/konu/tarih, gövde, alıntı geçmişi (`quote` blokları), iletilen mesajlar, ≤20 KB metin ekleri, ek listesi | `text`, `media <f> <klasör>` (ekleri çıkar) |
+| ipynb | `docview.py` | hücre listesi; çıktılar 300 karakterde işaretle kısaltılır, base64 görseller atlanır, yalnızca HTML olan çıktılar tabloya çevrilir | `text -r 1-5 --outputs 0` (tamamı) |
 | xlsx, ods, csv/tsv, jsonl, sqlite, parquet | `dataview.py` | satır×sütun, sütun profili (tip, boş, farklı değer, min/max/ort, en sık), 3 örnek satır; xlsx: sayfalar, formül, pivot, grafik | `sql "SELECT … FROM t"`, `head`, `rows 100:120`, `grep` |
 | json, yaml, toml, xml | `dataview.py` | şema ağacı (anahtar, tip, aralık, örnek, dizi uzunlukları); içinde kayıt dizisi varsa tablo olarak da işler | `get 'items[0:3].user'`, xml: `get 'item/name'` |
 | log, txt, md, rst, uzun metin | `textview.py` | satır/token sayısı, md başlıkları (satır no ve boyut), log seviyeleri, zaman aralığı, en sık şablonlar | `templates --level ERROR`, `grep -C 2`, `section "Başlık"`, `lines 48 62`, `tail` |
@@ -47,7 +71,8 @@ Kurallar:
 | zip, jar, whl, tar(.gz) | `zipview.py` | dosya ağacı, uzantı istatistiği, zip-bombası, `../` yol, şifreli ve iç içe arşiv uyarıları | `grep`, `cat üye -r 1:200`, `extract -g desen` (yeni boş klasöre) |
 | klasör | `readeff.py` | uzantı dağılımı, en büyük dosyalar; node_modules/.git/build atlanır | `codemap.py <klasör>` ya da dosya bazında `readeff.py` |
 | mp3/mp4 vb. | `readeff.py` | boyut; ffprobe kuruluysa süre ve codec | ffmpeg ile seyrek kare çıkar → `imgview` → yalnızca gereken kareleri Read |
-| doc/ppt/msg, bilinmeyen ikili | `textview.py strings` | okunabilir metin parçaları | kullanıcı onaylarsa LibreOffice ile docx/pptx/xlsx'e dönüştür |
+| doc/xls/ppt/msg, bilinmeyen ikili | `readeff.py` | LibreOffice kuruluysa önbelleğe kayıpsız docx/xlsx/pptx kopyası çıkarır ve onu okur; yoksa `strings` (kayıplı, öyle yazar) | dönüştürülen kopyanın yolu ile normal akış |
+| svg, npy | `readeff.py` | SVG: boyut, öğe sayıları, tüm metin/title öğeleri; NPY: dtype, shape | `textview.py lines` |
 
 ## 3. Türe göre ipuçları
 
@@ -55,13 +80,15 @@ Kurallar:
 - `probe` çıktısında "TARANMIS PDF olası" uyarısı çıkarsa metin katmanı yoktur. Kurulum gerektirmeyen yol: Read ile 20'şer sayfalık gruplar halinde görsel oku; bunu alt agent yapsın, metni `<ad>-ocr.txt` dosyasına yazsın. OCR kurulursa: `ocrmypdf -l tur+eng --skip-text in.pdf out.pdf`, sonra normal akış.
 - Tablolar için önce `text -p N --layout` dene (sütun hizası korunur). Yalnızca bu da yetmezse Read `pages: "N"` ile görsel oku (bir istekte en fazla 20 sayfa; 10 sayfadan uzun PDF'lerde `pages` zorunlu).
 - PyMuPDF kuruluysa `render <pdf> <sayfa> out.png --clip 0,0.4,1,0.8` ile sayfanın yalnızca bir bölgesini görsele çevirebilirsin.
-- `text`, tekrar eden üst/alt bilgileri atar, tirelemeyi birleştirir ve her sayfaya `=== s.N ===` işareti koyar (atıf için).
+- `text`, tekrar eden üst/alt bilgileri sayfalardan çıkarıp sonda bir kez listeler, tirelemeyi birleştirir ve her sayfaya `=== s.N ===` işareti koyar (atıf için). Metin katmanı olmayan sayfada bunu açıkça yazar.
+- `text --tables` (PyMuPDF varsa) sayfadaki tabloları markdown tablo olarak ekler. `ocr <pdf> -p 3-5` tesseract ile taranmış sayfaları metne çevirir. `render` PyMuPDF yoksa poppler `pdftoppm` ile çalışır.
 - İsteğe bağlı: çok büyük taranmış belgeleri başka bir modele devredebilirsin (ör. kurulu bir `agy-gemini` skill'i varsa Gemini'ye; `--mode plan`, `--add-dir`). Önce kısa bir denemeyle dosyayı okuyabildiğini doğrula; kritik sayıları kendin kontrol et.
 
 ### Office ve diğer belgeler
 - Başlık stili kullanılmamış belgelerde `probe` "başlık adayları" listeler (kısa liste maddeleri, BÜYÜK harfli veya numaralı satırlar). Bölüm okumak için `text -r <#bas>-<#son>` kullan.
 - Değişiklik izleme açıkken silinen metin çıktıya girmez, eklenen metin girer. Dipnotlar ve yorumlar sona eklenir; pptx konuşmacı notları `> Konuşmacı notu:` olarak görünür.
-- Grafik değerleri ve resimler metinde yer tutucu olarak geçer (`[görsel: alt-metin]`). Görsel içerik gerekiyorsa `media <f> <boş-klasör>` → `imgview probe` → gerekirse `crop`.
+- Grafiklerin seri × kategori değerleri tablo olarak (`Grafik: başlık`), SmartArt metni, metin kutuları, üst/alt bilgiler ve mc:AlternateContent içindeki şekiller de okunur. Resimler yer tutucudur (`[görsel: alt-metin]`); görsel içerik gerekiyorsa `media <f> <boş-klasör>` → `imgview probe` → gerekirse `crop`.
+- xlsx: gizli sayfalar listelenir; hücre yorumları `sql "SELECT * FROM yorumlar"` ile okunur; tarih-saat saniyesiyle verilir.
 
 ### Veri
 - **Sayı, toplam, ortalama, filtre gibi soruların cevabını SQL ile al; satırları okuyup kafandan hesaplama.** 3000 satırlık bir Excel'i okumak ~36k token tutar; SQL sorgusu ~50 token.
@@ -109,6 +136,9 @@ Kurallar:
 4. Parçaları **alt agent'lara** ver (Agent aracı; basit özet için `model: "haiku"` yeterli; paralel çalışabilirler). Görev metni:
    > `<parça>` dosyasını oku. En fazla 300 kelimelik Türkçe madde listesi döndür: ana fikirler, tanımlar; sayılar, tarihler ve tablo değerleri aynen; her maddeye konum ekle (s.N). Bozuk görünen tablo, şekil veya formülleri "GÖRSEL GEREKLİ" diye listele. Yorum katma.
 5. Kullanıcıya not dosyasından cevap ver. Ayrıntı sorulursa yalnızca o parçayı yeniden aç. Bağlamda zaten olan bir şeyi tekrar okuma.
+
+## 4b. Read koruması (isteğe bağlı hook)
+`readeff.py install-hook` (proje için `--project .`, kaldırmak için `--uninstall`) Claude Code ayarlarına bir PreToolUse hook'u ekler: offset/limit/pages verilmeden büyük metin (>48 KB, `--kb`), >200 KB PDF ya da Office/arşiv dosyası Read edilmek istenirse çağrı durdurulur ve uygun readeff komutu önerilir. Dosyayı düzenleyeceksen Read'i offset/limit ile çağır. Geçici kapatma: `READEFF_GUARD=off`.
 
 ## 5. Gereksinimler ve isteğe bağlı kurulum
 - **Zorunlu:** Python 3.11+ (betikler yalnızca standart kütüphaneyi kullanır).

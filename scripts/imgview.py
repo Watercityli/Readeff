@@ -11,7 +11,7 @@ Token rule (Anthropic): tokens ~= w*h/750 after auto-resize (long edge <= 1568 p
 import argparse, math, os, struct, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import human  # noqa: E402
+from _common import human, run as _run  # noqa: E402
 
 try:
     from PIL import Image, ImageDraw, ImageOps
@@ -182,7 +182,7 @@ def main():
     p = sp.add_parser("tiles"); p.add_argument("file"); p.add_argument("outdir"); p.add_argument("--h", type=int, default=1400)
     p.add_argument("--overlap", type=int, default=80); p.set_defaults(f=cmd_tiles)
     a = ap.parse_args()
-    a.f(a)
+    _run(a.f, a)
 
 
 if __name__ == "__main__":
