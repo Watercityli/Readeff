@@ -3,7 +3,11 @@
 
   codemap.py <file>                 symbols with line ranges (Python: exact via ast; others: regex)
   codemap.py <dir> [-g '*.ts']      per-file line counts + top-level symbols (respects .gitignore via git)
-Options: --depth N (nesting shown, default 2), --max-files N, --no-symbols, --imports
+  codemap.py <file|dir> --grep pause      only symbols whose name matches (+ enclosing impl/class)
+  codemap.py engine.rs --fields           also struct/enum/interface/type members and enum variants
+  .svelte/.vue: <script> symbols + template blocks ({#if}/{#each}, landmarks, classed elements, components) + <style>
+Options: --depth N (nesting shown, default 2), --max-files N, --no-symbols, --imports,
+         --max-lines N (default 200, 0 = all) --page N
 """
 import argparse, ast, fnmatch, os, re, subprocess, sys
 
@@ -100,6 +104,25 @@ def py_symbols(src, depth, imports):
 
 
 def rx_symbols(src, depth, ext=""):
+    return nest(rx_spans(src, ext), depth)
+
+
+def nest(spans, depth):
+    """[(start, end, label)] -> [(indent, start, end, label)] nested by line containment, cut at `depth`."""
+    spans = sorted(spans, key=lambda x: (x[0], -x[1]))
+    out, stack = [], []
+    for ln, end, s in spans:
+        while stack and ln > stack[-1]:
+            stack.pop()
+        lvl = len(stack)
+        if lvl < depth:
+            out.append(("  " * lvl, ln, end, s))
+        if end > ln:
+            stack.append(end)
+    return out
+
+
+def rx_spans(src, ext=""):
     lines = src.splitlines()
     cfam = ext in C_FAMILY
     patterns = C_PATTERNS if cfam else PATTERNS
@@ -130,8 +153,10 @@ def rx_symbols(src, depth, ext=""):
     spans = []
     for idx, (ind, ln, s) in enumerate(found):
         end = brace_end(clean, ln - 1) if braces else None
-        if end == -1:                      # declaration only (no body) -> skip noise
-            continue
+        if end is not None and end < 0:    # body-less declaration ending with ';' at line -end
+            if cfam:                       # C/C++: prototypes/forward decls are noise
+                continue
+            end = -end                     # rust `struct X(u32);`, trait `fn f();`, multi-line `type X = ...;`
         if end is None:                    # fallback: until next symbol of same-or-lower indent
             end = len(lines)
             for ind2, ln2, _ in found[idx + 1:]:
@@ -140,17 +165,8 @@ def rx_symbols(src, depth, ext=""):
                     break
             while end > ln and not lines[end - 1].strip():
                 end -= 1
-        spans.append((ln, end, ind, s))
-    out, stack = [], []                   # nesting by containment
-    for ln, end, ind, s in spans:
-        while stack and ln > stack[-1]:
-            stack.pop()
-        lvl = len(stack)
-        if lvl < depth:
-            out.append(("  " * lvl, ln, end, s.rstrip("{ ").rstrip()))
-        if end > ln:
-            stack.append(end)
-    return out
+        spans.append((ln, end, s.rstrip("{ ").rstrip()))
+    return spans
 
 
 INDENT_LANGS = {".py", ".rb", ".sh", ".lua", ".ex", ".exs", ".fs", ".r", ".sql", ".gd", ".pl"}
@@ -190,26 +206,221 @@ def brace_end(clean, i, lookahead=8):
                 if seen and depth <= 0:
                     return j + 1
             elif ch == ";" and not seen:
-                return i + 1 if j == i else -1   # one-liner (e.g. arrow fn) vs. multi-line declaration
+                return i + 1 if j == i else -(j + 1)   # one-liner (e.g. arrow fn) vs. multi-line declaration
         if not seen and j - i >= lookahead:
             return None
     return None
 
 
 def symbols(path, src, depth, imports):
-    if path.endswith(".py"):
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".py":
         r = py_symbols(src, depth, imports)
         if r is not None:
             return r
-    return rx_symbols(src, depth, os.path.splitext(path)[1].lower())
+    if ext in (".svelte", ".vue"):
+        return nest(sfc_spans(src, ext), depth)
+    return rx_symbols(src, depth, ext)
 
 
-def fmt(syms):
+# ---------- Svelte / Vue single-file components ----------
+SFC_LANDMARKS = {"template", "section", "header", "footer", "main", "nav", "aside", "article", "form", "dialog",
+                 "table", "ul", "ol", "details", "menu", "slot"}
+VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+SFC_ATTRS = re.compile(r"""\s((?:class|id|v-if|v-else-if|v-else|v-for|v-show|slot|name|bind:this|use:\w+)(?:=(?:"[^"]*"|'[^']*'|\{[^}]*\}|[^\s>]+))?)""")
+SFC_BLOCK = re.compile(r"<(script|style)\b([^>]*)>(.*?)</\1\s*>", re.S | re.I)
+
+
+def sfc_spans(src, ext):
+    """<script>/<style> blocks, script symbols (TS/JS rules) and the template's main blocks, all with line ranges."""
+    import bisect
+    starts = [0] + [m.end() for m in re.finditer(r"\n", src)]
+    line_of = lambda off: bisect.bisect_right(starts, off)            # noqa: E731  1-based
+    spans, tmpl = [], list(src)
+    for m in SFC_BLOCK.finditer(src):
+        kind, attrs, body = m.group(1).lower(), m.group(2), m.group(3)
+        a, b = line_of(m.start()), line_of(m.end() - 1)
+        attrs = " ".join(attrs.split())
+        if kind == "style":
+            spans.append((a, b, f"<style{(' ' + attrs) if attrs else ''}>  ({body.count('{')} kural)"))
+        else:
+            spans.append((a, b, f"<script{(' ' + attrs) if attrs else ''}>"))
+            masked = "\n".join(l if a < i < b else "" for i, l in enumerate(src.splitlines(), 1))
+            spans.extend(rx_spans(masked, ".ts"))
+        for k in range(m.start(), m.end()):                           # blank out for the template scan
+            if tmpl[k] != "\n":
+                tmpl[k] = " "
+    spans.extend(template_spans("".join(tmpl), line_of, ext == ".svelte"))
+    return spans
+
+
+def template_spans(t, line_of, svelte):
+    out, stack, i, n = [], [], 0, len(t)   # stack: [kind, name, start_line, label, notable]
+
+    def close(idx, end_off):
+        for k in range(len(stack) - 1, idx - 1, -1):
+            kind, name, ln, label, notable = stack.pop()
+            if notable:
+                out.append((ln, line_of(end_off), label))
+
+    def el_depth():
+        return sum(1 for s in stack if s[0] == "el" and s[1] != "template")
+
+    while i < n:
+        c = t[i]
+        if c == "<":
+            if t.startswith("<!--", i):
+                j = t.find("-->", i)
+                i = n if j < 0 else j + 3
+                continue
+            m = re.match(r"<(/?)([A-Za-z][\w.:-]*)", t[i:i + 120])
+            if not m:
+                i += 1
+                continue
+            j, depth, q = i + m.end(), 0, None
+            while j < n:                                              # tag end: skip > inside quotes / {expr}
+                ch = t[j]
+                if q:
+                    q = None if ch == q else q
+                elif ch in "\"'`":
+                    q = ch
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                elif ch == ">" and depth <= 0:
+                    break
+                j += 1
+            tag, closing, name = t[i:j + 1], m.group(1), m.group(2)
+            if closing:
+                idx = next((k for k in range(len(stack) - 1, -1, -1) if stack[k][0] == "el" and stack[k][1] == name), None)
+                if idx is not None:
+                    close(idx, j)
+            else:
+                attrs = " ".join(a for a in SFC_ATTRS.findall(" ".join(tag.split())))
+                label = f"<{name}{(' ' + attrs[:90]) if attrs else ''}>"
+                comp = name[0].isupper() or "-" in name or "." in name
+                d = el_depth()
+                notable = (name.lower() in SFC_LANDMARKS or (comp and d <= 3) or ("v-if" in attrs or "v-for" in attrs)
+                           or (("class=" in attrs or "id=" in attrs) and d <= 2))
+                if tag.rstrip(">").rstrip().endswith("/") or name.lower() in VOID_TAGS:
+                    if notable and (comp or d <= 1):
+                        out.append((line_of(i), line_of(j), label))
+                else:
+                    stack.append(["el", name, line_of(i), label, notable])
+            i = j + 1
+        elif c == "{" and svelte:
+            m = re.match(r"\{([#:/@])(\w+)([^}]*)\}", t[i:i + 300])
+            if m and m.group(1) == "#":
+                stack.append(["blk", m.group(2), line_of(i), " ".join(m.group(0).split())[:100], True])
+            elif m and m.group(1) == "/":
+                idx = next((k for k in range(len(stack) - 1, -1, -1) if stack[k][0] == "blk" and stack[k][1] == m.group(2)), None)
+                if idx is not None:
+                    close(idx, i + m.end() - 1)
+            i += m.end() if m else 1
+        else:
+            i += 1
+    close(0, n - 1)
+    return out
+
+
+# ---------- struct / enum / interface fields ----------
+FIELD_OWNER = re.compile(r"\b(struct|enum|interface|union|trait)\b|\btype\s+[\w$]+(<[^=]*>)?\s*=\s*\{?\s*$")
+FIELD_RX = re.compile(r"^(?:(?:pub(?:\([^)]*\))?|readonly|public|private|protected|static|declare)\s+)*([\w$]+\??)\s*:\s*(.+?)[,;]?$")
+VARIANT_RX = re.compile(r"^([A-Za-z_]\w*)\s*(\(|\{|=|,|$)")
+CFIELD_RX = re.compile(r"^(?:[\w:<>,\s*&]+?)\s+\**([A-Za-z_]\w*)\s*(\[[^\]]*\])?\s*(?::\s*\d+)?\s*;$")
+METHOD_RX = re.compile(r"^(?:(?:pub|async|readonly|static)\s+)*(?:fn\s+)?([\w$]+)\??\s*[(<]")
+
+
+def fields_of(clean, a, b, label, maxn=40):
+    """Members one brace-level inside lines a..b (1-based): 'name: type', enum variants, C fields, method names."""
+    depth, items = 0, []
+    is_enum = re.search(r"\benum\b", label) is not None
+    for k in range(a - 1, min(b, len(clean))):
+        l = clean[k]
+        s = l.strip()
+        if depth == 1 and s and not s.startswith(("#[", "@", "}", "#")):
+            m = FIELD_RX.match(s)
+            if m and not is_enum:
+                items.append(f"{m.group(1)}: {' '.join(m.group(2).split())[:40]}")
+            elif is_enum and VARIANT_RX.match(s):
+                v = VARIANT_RX.match(s)
+                items.append(v.group(1) + {"(": "(..)", "{": "{..}"}.get(v.group(2), ""))
+            elif CFIELD_RX.match(s):
+                items.append(CFIELD_RX.match(s).group(1))
+            elif METHOD_RX.match(s):
+                items.append(METHOD_RX.match(s).group(1) + "()")
+        depth += l.count("{") - l.count("}")
+        if k > a - 1 and depth <= 0:
+            break
+    if not items:
+        return None
+    more = f" … +{len(items) - maxn}" if len(items) > maxn else ""
+    return f"{len(items)} uye: " + ", ".join(items[:maxn]) + more
+
+
+def py_fields(src):
+    """{class start line: 'a: int, b, ...'} for Python classes (annotated / assigned class attributes)."""
+    res = {}
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return res
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ClassDef):
+            items = []
+            for s in n.body:
+                if isinstance(s, ast.AnnAssign):
+                    items.append(f"{ast.unparse(s.target)}: {ast.unparse(s.annotation)[:40]}")
+                elif isinstance(s, ast.Assign):
+                    items += [ast.unparse(t) for t in s.targets]
+            if items:
+                res[n.decorator_list[0].lineno if n.decorator_list else n.lineno] = f"{len(items)} uye: " + ", ".join(items[:40])
+    return res
+
+
+def fmt(syms, extra=None):
+    out = []
     for ind, a, b, s in syms:
         if a == 0:
-            print(f"  {s[:160]}")
+            out.append(f"  {s[:160]}")
         else:
-            print(f"  {ind}L{a}" + (f"-{b}" if b and b != a else "") + f"  {s}")
+            out.append(f"  {ind}L{a}" + (f"-{b}" if b and b != a else "") + f"  {s}")
+            if extra and a in extra:
+                out.append(f"  {ind}    ↳ {extra[a]}")
+    return out
+
+
+def filter_syms(syms, rx, extra=None):
+    """Keep symbols whose label (or member list) matches rx, plus their enclosing symbols."""
+    keep, anc, by_member = [], [], {}
+    for sym in syms:
+        lvl = len(sym[0]) // 2
+        anc = anc[:lvl]
+        hit_name = rx.search(sym[3])
+        hit_member = extra and rx.search(extra.get(sym[1], ""))
+        if hit_name or hit_member:
+            for p in anc:
+                if p not in keep:
+                    keep.append(p)
+            keep.append(sym)
+            if hit_member and not hit_name:
+                by_member[sym[1]] = extra[sym[1]]
+        anc.append(sym)
+    return keep, by_member
+
+
+def member_map(path, src, syms):
+    if path.endswith(".py"):
+        return py_fields(src)
+    clean = strip_code(src.splitlines())
+    res = {}
+    for ind, a, b, s in syms:
+        if a and b and b > a and FIELD_OWNER.search(s):
+            f = fields_of(clean, a, b, s)
+            if f:
+                res[a] = f
+    return res
 
 
 def list_files(root):
@@ -233,14 +444,41 @@ def main():
     ap.add_argument("path"); ap.add_argument("-g", "--glob"); ap.add_argument("--depth", type=int, default=2)
     ap.add_argument("--max-files", type=int, default=150); ap.add_argument("--no-symbols", action="store_true")
     ap.add_argument("--imports", action="store_true"); ap.add_argument("--all", action="store_true", help="kod olmayan dosyalari da listele")
+    ap.add_argument("--grep", "--name", dest="grep", metavar="REGEX",
+                    help="yalnizca adi eslesen semboller (+ icinde olduklari class/impl/struct); klasorde yalnizca eslesen dosyalar")
+    ap.add_argument("--fields", action="store_true", help="struct/enum/interface/type/class uyelerini (alan, varyant) de listele")
+    ap.add_argument("--max-lines", type=int, default=200, help="cikti satir siniri (0 = sinirsiz)")
+    ap.add_argument("--page", type=int, default=1, help="--max-lines'lik sayfa no")
     a = ap.parse_args()
+    if not os.path.exists(a.path):
+        sys.exit(f"Bulunamadi: {a.path}")
+    rx = None
+    if a.grep:
+        try:
+            rx = re.compile(a.grep, re.I)
+        except re.error as e:
+            sys.exit(f"Gecersiz --grep regex: {e}")
+    out = []
+
+    def one(path, src, depth, imports):
+        syms = symbols(path, src, depth, imports)
+        extra = member_map(path, src, syms) if a.fields or rx else None
+        shown = extra if a.fields else None
+        if rx:
+            syms, by_member = filter_syms(syms, rx, extra)
+            shown = shown or by_member
+        return fmt(syms, shown), len(syms)
 
     if os.path.isfile(a.path):
         src = read_text(a.path)
         if src is None:
             sys.exit("ikili dosya")
-        print(f"{a.path} ({len(src.splitlines())} satir, ~{int(len(src)/3.5)} token)")
-        fmt(symbols(a.path, src, max(a.depth, 3), True))
+        out.append(f"{a.path} ({len(src.splitlines())} satir, ~{int(len(src)/3.5)} token)"
+                   + (f"  [--grep {a.grep}]" if rx else ""))
+        sfc = a.path.lower().endswith((".svelte", ".vue"))
+        lines, n = one(a.path, src, 12 if rx else max(a.depth, 6 if sfc else 3), True)
+        out += lines if n else ["  (eslesen sembol yok; textview.py grep ile metinde ara)" if rx else "  (sembol bulunamadi)"]
+        page_out(out, a)
         return
 
     files, how = list_files(a.path)
@@ -254,19 +492,41 @@ def main():
         if not a.all and os.path.splitext(rel)[1].lower() not in CODE_EXT:
             other += 1; continue
         sel.append((rel, f))
-    total_lines = total_tok = 0
-    for rel, f in sel[: a.max_files]:
+    total_lines = total_tok = matched = 0
+    for rel, f in (sel if rx else sel[: a.max_files]):
         src = read_text(f)
         if src is None:
             continue
         n = len(src.splitlines())
         total_lines += n; total_tok += int(len(src) / 3.5)
-        print(f"{rel} ({n})")
+        if rx:
+            lines, k = one(rel, src, 12, False)
+            if k:
+                matched += 1
+                out.append(f"{rel} ({n})")
+                out += lines
+            continue
+        out.append(f"{rel} ({n})")
         if not a.no_symbols:
-            fmt(symbols(rel, src, 1 if len(sel) > 40 else a.depth, a.imports))
-    print(f"\n[{len(sel)} kod dosyasi ({how}), {total_lines} satir, tamami okunursa ~{total_tok} token; "
-          f"atlanan uretilmis/kilit: {skipped}; kod disi: {other} (--all ile goster)]"
-          + (f"\n[ilk {a.max_files} gosterildi; -g ile daralt]" if len(sel) > a.max_files else ""))
+            out += one(rel, src, 1 if len(sel) > 40 else a.depth, a.imports)[0]
+    out.append(f"\n[{len(sel)} kod dosyasi ({how}), {total_lines} satir, tamami okunursa ~{total_tok} token; "
+               f"atlanan uretilmis/kilit: {skipped}; kod disi: {other} (--all ile goster)]"
+               + (f"\n[--grep {a.grep}: {matched} dosyada eslesme]" if rx else "")
+               + (f"\n[ilk {a.max_files} dosya gosterildi; -g ya da --grep ile daralt]" if not rx and len(sel) > a.max_files else ""))
+    page_out(out, a)
+
+
+def page_out(out, a):
+    if a.max_lines <= 0 or len(out) <= a.max_lines:
+        print("\n".join(out))
+        return
+    pages = (len(out) + a.max_lines - 1) // a.max_lines
+    p = min(max(a.page, 1), pages)
+    s = (p - 1) * a.max_lines
+    print("\n".join(out[s:s + a.max_lines]))
+    print(f"\n[sayfa {p}/{pages}: satir {s + 1}-{min(s + a.max_lines, len(out))} / {len(out)}"
+          + (f"; sonraki: --page {p + 1}" if p < pages else "")
+          + "; daraltmak icin --grep AD, --depth 1 ya da -g]")
 
 
 if __name__ == "__main__":

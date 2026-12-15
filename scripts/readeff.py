@@ -26,8 +26,8 @@ NEXT = {
     "pdftool": "find <pdf> REGEX | text <pdf> -p 3-7 | chunk <pdf> <dir> -n 15 | Read pages=N (yalnizca az-metinli/tablo sayfasi)",
     "docview": "text <f> -s 'BASLIK' | text <f> -r 3-7 | find <f> REGEX | media <f> <bosdir>",
     "dataview": "head <f> -n 10 | sql <f> \"SELECT ... FROM t\" | grep <f> REGEX | get <f> a.b[0]",
-    "codemap": "Read offset/limit ile yalnizca gereken aralik | Grep -n | codemap <dir> -g '*.ext'",
-    "textview": "grep <f> REGEX -C 2 | templates <f> --level ERROR | section <f> 'BASLIK' | lines <f> a:b | tail <f>",
+    "codemap": "Read offset/limit (ya da textview lines <f> a b) ile gereken aralik | codemap <f> --grep AD | --fields | textview grep <f|dir> REGEX -A 25",
+    "textview": "grep <f|dir> REGEX -C 2 (-A/-B, -g '*.ts') | templates <f> --level ERROR | section <f> 'BASLIK' | lines <f> a b | tail <f>",
     "imgview": "thumb <img> out.png --grid 4 -> crop <img> out.png --box x0,y0,x1,y1 | shrink | tiles",
     "zipview": "grep <arc> REGEX -g '*.py' | cat <arc> <uye> -r 1:200 | extract <arc> <bosdir> -g 'desen'",
 }
@@ -114,7 +114,7 @@ def survey_dir(path):
     print("En buyukler: " + ", ".join(f"{n} ({human(s)})" for s, n in big[:8]))
     code = sum(c for e, c in cnt.items() if e in CODE_EXT)
     if code:
-        print(f"\nKod dosyasi: {code} -> python -P \"{os.path.join(HERE, 'codemap.py')}\" \"{path}\" [-g '*.py'] [--depth 1]")
+        print(f"\nKod dosyasi: {code} -> python -P \"{os.path.join(HERE, 'codemap.py')}\" \"{path}\" [-g '*.py'] [--depth 1] [--grep AD]; metin aramasi: textview.py grep <klasor> REGEX -g '*.py'")
     docs = [e for e in cnt if e in DOC_EXT | DATA_EXT | {".pdf"}]
     if docs:
         print(f"Belge/veri turleri: {', '.join(docs)} -> her dosya icin readeff.py <dosya>")
@@ -193,7 +193,8 @@ def main():
         return
     sys.stdout.flush()
     r = subprocess.run([sys.executable, "-P", script] + ([cmd] if cmd else []) + [path] + extra)
-    print(f"\n[readeff] sonraki: python -P \"{script}\" " + NEXT.get(tool, ""))
+    print(f"\n[readeff] betik klasoru: {HERE}   (calistir: python -P \"{script}\" ...)"
+          f"\n[readeff] sonraki: " + NEXT.get(tool, ""))
     sys.exit(r.returncode)
 
 

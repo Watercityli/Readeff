@@ -8,13 +8,22 @@ description: Use whenever a file or folder must be read or understood and it is 
 **Kural:** Büyük bir dosyayı asla doğrudan baştan sona okuma. Önce **harita** çıkar (yapı, boyut, istatistik), sonra yalnızca gereken parçayı oku. İçeriğin tamamı gerekiyorsa parça parça işle ve bulguları bir notta biriktir.
 
 ## 1. Her zaman ilk adım
-```powershell
-$RE = "$env:USERPROFILE\.claude\skills\readeff\scripts"
-python -P "$RE\readeff.py" "C:\yol\dosya.uzanti"      # klasör de verilebilir
-```
-Bash'te: `RE=~/.claude/skills/readeff/scripts; python -P $RE/readeff.py <dosya>`
+**Betikler, bu SKILL.md dosyasının yanındaki `scripts/` klasöründedir.** Skill nereye kurulmuşsa orası geçerlidir: `~/.claude/skills/readeff`, bir projenin `.claude/skills/readeff` klasörü, `/opt/readeff` vb. Aşağıdaki örneklerde `$RE` bu klasörü gösterir; önce bir kez tanımla.
 
-`readeff.py` önce dosyanın ilk baytlarına, sonra uzantısına bakar. Doğru aracı çağırır, ucuz bir özet basar ve en sonda **"sonraki:"** satırında uygun takip komutlarını gösterir.
+Linux / macOS / Git Bash:
+```bash
+RE="<bu SKILL.md'nin klasörü>/scripts"        # ör. RE=~/.claude/skills/readeff/scripts  ya da  RE=/opt/readeff/scripts
+python3 -P "$RE/readeff.py" path/to/file      # klasör de verilebilir
+```
+Windows PowerShell:
+```powershell
+$RE = "<bu SKILL.md'nin klasörü>\scripts"     # ör. $RE = "$env:USERPROFILE\.claude\skills\readeff\scripts"
+python -P "$RE\readeff.py" "C:\yol\dosya.uzanti"
+```
+- Klasörden emin değilsen `readeff.py`'nin yerini ara (ör. `find / -name readeff.py -path '*readeff*' 2>/dev/null | head -1`).
+- Linux'ta `python` yoksa `python3` kullan.
+
+`readeff.py` önce dosyanın ilk baytlarına, sonra uzantısına bakar. Doğru aracı çağırır, ucuz bir özet basar ve en sonda **betik klasörünün tam yolunu** ve **"sonraki:"** satırında uygun takip komutlarını gösterir. Sonraki komutları o klasördeki betiklerle çalıştır.
 - `readeff.py which <dosya>` yalnızca hangi aracın uyduğunu söyler.
 - `readeff.py tok <dosya|->` token sayar.
 
@@ -32,8 +41,8 @@ Kurallar:
 | ipynb | `docview.py` | hücre listesi; çıktılar kırpılır, base64 görseller atlanır | `text -r 1-5 --outputs 1000` |
 | xlsx, ods, csv/tsv, jsonl, sqlite, parquet | `dataview.py` | satır×sütun, sütun profili (tip, boş, farklı değer, min/max/ort, en sık), 3 örnek satır; xlsx: sayfalar, formül, pivot, grafik | `sql "SELECT … FROM t"`, `head`, `rows 100:120`, `grep` |
 | json, yaml, toml, xml | `dataview.py` | şema ağacı (anahtar, tip, aralık, örnek, dizi uzunlukları); içinde kayıt dizisi varsa tablo olarak da işler | `get 'items[0:3].user'`, xml: `get 'item/name'` |
-| log, txt, md, rst, uzun metin | `textview.py` | satır/token sayısı, md başlıkları (satır no ve boyut), log seviyeleri, zaman aralığı, en sık şablonlar | `templates --level ERROR`, `grep -C 2`, `section "Başlık"`, `lines a:b`, `tail` |
-| kod dosyası / klasörü | `codemap.py` | sınıf ve fonksiyonlar satır aralıklarıyla; klasörde dosya başına satır sayısı | Read `offset`/`limit` ile yalnızca ilgili aralık |
+| log, txt, md, rst, uzun metin | `textview.py` | satır/token sayısı, md başlıkları (satır no ve boyut), log seviyeleri, zaman aralığı, en sık şablonlar | `templates --level ERROR`, `grep -C 2`, `section "Başlık"`, `lines 48 62`, `tail` |
+| kod dosyası / klasörü | `codemap.py` | sınıf, fonksiyon, metot satır aralıklarıyla; svelte/vue'da şablon blokları ve `<style>`; klasörde dosya başına satır sayısı | `--grep AD`, `--fields`; `textview.py lines <f> 120 180` ya da Read `offset`/`limit`; `textview.py grep <klasör> REGEX -g '*.ts' -A 25` |
 | görsel (png, jpg, webp, gif, bmp, tiff) | `imgview.py` | boyut ve **Read maliyeti (token)**, çok uzun görsel uyarısı | `thumb --grid 4` → `crop --box`, `shrink`, `tiles` |
 | zip, jar, whl, tar(.gz) | `zipview.py` | dosya ağacı, uzantı istatistiği, zip-bombası, `../` yol, şifreli ve iç içe arşiv uyarıları | `grep`, `cat üye -r 1:200`, `extract -g desen` (yeni boş klasöre) |
 | klasör | `readeff.py` | uzantı dağılımı, en büyük dosyalar; node_modules/.git/build atlanır | `codemap.py <klasör>` ya da dosya bazında `readeff.py` |
@@ -62,11 +71,18 @@ Kurallar:
 
 ### Log ve uzun metin
 - `templates` sayıları, ID'leri, zaman damgalarını ve IP'leri maskeleyerek benzer satırları gruplar: 20 bin satırlık log birkaç düzine satıra iner. `--rare 10` en nadir şablonları (anomali adaylarını) gösterir.
-- Bir hatanın bağlamı için: önce `grep "Timeout" -C 3 -m 20`, sonra gerekiyorsa `lines a:b`.
+- Bir hatanın bağlamı için: önce `grep "Timeout" -C 3 -m 20`, sonra gerekiyorsa `lines 120 180`.
+- `lines` aralığı esnektir: `48 62`, `48:62`, `48-62`, `48:` (sona kadar), `:62`, `48 +20` (20 satır).
+- `grep` seçenekleri: `-A N` (sonrası; bir fonksiyonun gövdesini okumak için ideal), `-B N`, `-C N`, `-m N`, `-F` (düz metin), `--case`.
+- **Klasörde arama:** `textview.py grep <klasör> REGEX -g '*.ts,*.svelte' -C 2`. `.gitignore`'a uyar (git ls-files), ikili dosyaları atlar, her satırın başına `dosya:satır` yazar. `-l` yalnızca sayıları verir.
 
 ### Kod
-- Belirli bir şey aranıyorsa önce Grep `-n` ve Glob kullan. Büyük dosyada `codemap.py <dosya>` → Read `offset`/`limit` ile yalnızca ilgili aralığı oku.
-- Diller: Python (ast ile kesin); C/C++/CUDA/Obj-C (namespace, class/struct, metot, operatör, makro), JS/TS, Java, C#, Go, Rust, Kotlin, Swift, PHP, Ruby, PowerShell, sh, SQL. Süslü parantezli dillerde bitiş satırı `{}` eşleştirmesiyle bulunur. libstdc++ başlıklarında harita, dosyanın ~%10–12'si kadar token tutuyor.
+- Belirli bir şey aranıyorsa önce `textview.py grep <klasör> REGEX -g '*.rs'` (ya da Grep `-n`) kullan. Büyük dosyada `codemap.py <dosya>` → yalnızca ilgili aralığı oku (`textview.py lines <f> 120 180` ya da Read `offset`/`limit`).
+- **Büyük dosyada isimle süz:** `codemap.py engine.rs --grep pause` yalnızca adı eşleşen sembolleri ve içinde oldukları `impl`/class/struct'ı gösterir. Klasörde de çalışır: `codemap.py src --grep chat`.
+- **Alanlar ve varyantlar:** `--fields`, struct/enum/interface/`type X = {…}`/union/trait üyelerini (alan: tip, enum varyantı, metot adı) ve Python sınıf alanlarını sembolün altına yazar. `--grep`, üye adlarında da arar.
+- **Uzun çıktı:** codemap çıktısı en fazla 200 satırdır (`--max-lines N`, 0 = sınırsız). Fazlası için sonraki sayfa `--page 2`; tercihen `--grep` veya `--depth 1` ile daralt.
+- **Svelte / Vue:** `<script>` içindeki fonksiyonlara ek olarak şablonun ana bloklarını da satır aralığıyla listeler: `{#if}`/`{#each}`/`{#await}`, `<section>`/`<header>`/`<nav>`/`<form>` gibi bölümler, `class`/`id` taşıyan üst düzey öğeler, bileşenler (`<Mesaj>`), `v-if`/`v-for` taşıyan öğeler ve `<style>` (kural sayısıyla).
+- Diller: Python (ast ile kesin); C/C++/CUDA/Obj-C (namespace, class/struct, metot, operatör, makro), JS/TS, Svelte, Vue, Java, C#, Go, Rust, Kotlin, Swift, PHP, Ruby, PowerShell, sh, SQL. Süslü parantezli dillerde bitiş satırı `{}` eşleştirmesiyle bulunur. libstdc++ başlıklarında harita, dosyanın ~%10–12'si kadar token tutuyor.
 - ~300 satırın altındaki dosyalar doğrudan okunabilir.
 - Lock dosyaları, minify edilmiş, üretilmiş kod ve vendor klasörleri okunmaz.
 - Değişikliklere bakarken tüm dosya yerine `git diff` kullan.

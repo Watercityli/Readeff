@@ -2,9 +2,10 @@
 """Token-friendly reader for plain text, markdown/rst, logs and other big text files. Stdlib only, streaming.
 
   probe     <file>                    size, lines, tokens, line stats, heading outline (md/rst), log levels/time span, top templates
-  lines     <file> 120:180            line range with numbers
+  lines     <file> 120 180            line range with numbers (also 120:180, 120-180, 120:, :180, 120 +20)
   head|tail <file> [-n 40]
-  grep      <file> REGEX [-C 2] [-m 50]   matches with context and line numbers
+  grep      <file|dir> REGEX [-A 25] [-B 3] [-C 2] [-m 50] [-g '*.ts'] [-F]
+                                      matches with context; on a dir: 'file:line' prefix, respects .gitignore
   templates <file> [--level ERROR] [--top 30] [--rare 10]   collapse repeated log lines (numbers/ids/times masked)
   section   <file> REGEX              markdown/rst section under matching heading
   strings   <file> [--min 6]          printable text runs from a binary file (old .doc/.xls, exe, unknown)
@@ -129,9 +130,23 @@ def cmd_probe(a):
                 print(f"  x{c} (ilk L{tmpl_first[k]}): {k[:160]}")
 
 
+def parse_line_range(parts):
+    """'48 62' | '48:62' | '48-62' | '48,62' | '48..62' | '48:' | ':62' | '48' | '48 +20' -> (start, end|None)."""
+    txt = " ".join(parts).strip()
+    if re.fullmatch(r"\d+", txt):
+        return int(txt), int(txt)
+    m = re.fullmatch(r"(\d*)\s*(?::|-|,|\.\.|\s)\s*(\+?)(\d*)", txt)
+    if not m or not (m.group(1) or m.group(3)):
+        sys.exit(f"Aralik anlasilmadi: '{txt}'. Ornekler: 48 62 | 48:62 | 48-62 | 48: | :62 | 48 +20")
+    s = int(m.group(1) or 1)
+    if not m.group(3):
+        return s, None
+    e = s + int(m.group(3)) - 1 if m.group(2) else int(m.group(3))
+    return (e, s) if e < s else (s, e)
+
+
 def cmd_lines(a):
-    x, y = (a.range.replace("-", ":").split(":") + [""])[:2]
-    s, e = int(x or 1), (int(y) if y else None)
+    s, e = parse_line_range(a.range)
     out = []
     for i, l in iter_lines(a.file):
         if i < s:
@@ -158,27 +173,82 @@ def cmd_tail(a):
     emit("\n".join(dq), a.max_tokens)
 
 
-def cmd_grep(a):
-    rx = re.compile(a.regex, 0 if a.case else re.I)
-    before = deque(maxlen=a.C) if a.C else deque(maxlen=0)
+def grep_file(path, rx, A, B, limit, width, prefix=""):
+    """Matches with -A/-B context. Returns (output lines, total hits in file). Stops printing after `limit` hits."""
+    before = deque(maxlen=B)
     out, hits, after, last = [], 0, 0, 0
-    for i, l in iter_lines(a.file):
+    for i, l in iter_lines(path):
         if rx.search(l):
             hits += 1
-            if hits <= a.m:
-                if last and before and int(before[0].split("-", 1)[0]) > last + 1:
+            if hits <= limit:
+                first = before[0][0] if before else i
+                if (A or B) and last and first > last + 1:
                     out.append("--")
-                out.extend(before)
+                out.extend(f"{prefix}{j}-\t{t[:width]}" for j, t in before)
                 before.clear()
-                out.append(f"{i}:\t{l[:a.width]}")
-                last, after = i, a.C
+                out.append(f"{prefix}{i}:\t{l[:width]}")
+                last, after = i, A
             continue
-        if after and hits <= a.m:
-            out.append(f"{i}-\t{l[:a.width]}")
+        if after and hits <= limit:
+            out.append(f"{prefix}{i}-\t{l[:width]}")
             last, after = i, after - 1
-        elif a.C:
-            before.append(f"{i}-\t{l[:a.width]}")
-    emit("\n".join(out) + f"\n[toplam {hits} eslesme" + (f"; ilk {a.m} gosterildi, -m ile artir" if hits > a.m else "") + "]", a.max_tokens)
+        elif B:
+            before.append((i, l))
+    return out, hits
+
+
+def text_files(root, glob):
+    """Files under root (git ls-files when possible, so .gitignore is respected), filtered by -g, minus binaries."""
+    import fnmatch
+    from codemap import list_files, SKIP_FILES
+    files, how = list_files(root)
+    res = []
+    for f in files:
+        rel = os.path.relpath(f, root).replace("\\", "/")
+        if glob and not any(fnmatch.fnmatch(rel, g) or fnmatch.fnmatch(os.path.basename(rel), g) for g in glob.split(",")):
+            continue
+        if SKIP_FILES.search(rel):
+            continue
+        try:
+            if os.path.getsize(f) > 20 * 1024 * 1024:
+                continue
+            with open(f, "rb") as fh:
+                if b"\0" in fh.read(4096):
+                    continue
+        except OSError:
+            continue
+        res.append((rel, f))
+    return res, how
+
+
+def cmd_grep(a):
+    try:
+        rx = re.compile(a.regex, 0 if a.case else re.I)
+    except re.error as e:
+        sys.exit(f"Gecersiz regex '{a.regex}': {e}. Duz metin icin --fixed kullan.")
+    A = a.A if a.A is not None else a.C
+    B = a.B if a.B is not None else a.C
+    if not os.path.isdir(a.file):
+        out, hits = grep_file(a.file, rx, A, B, a.m, a.width)
+        emit("\n".join(out) + f"\n[toplam {hits} eslesme" + (f"; ilk {a.m} gosterildi, -m ile artir" if hits > a.m else "") + "]", a.max_tokens)
+        return
+    files, how = text_files(a.file, a.glob)
+    out, hits, nfiles, left, per_file = [], 0, 0, a.m, []
+    for rel, f in files:
+        o, h = grep_file(f, rx, A, B, 0 if a.files_only else max(left, 0), a.width, prefix=f"{rel}:")
+        if h:
+            per_file.append(f"{rel} ({h})")
+            nfiles += 1
+            hits += h
+            if o:
+                if out and (A or B):
+                    out.append("--")
+                out.extend(o)
+            left -= h
+    if a.files_only:
+        out = per_file
+    emit("\n".join(out) + f"\n[toplam {hits} eslesme, {nfiles}/{len(files)} dosyada ({how})"
+         + (f"; ilk {a.m} gosterildi, -m ile artir ya da -g ile daralt" if hits > a.m and not a.files_only else "") + "]", a.max_tokens)
 
 
 def cmd_templates(a):
@@ -247,17 +317,39 @@ def main():
         p = sp.add_parser(name); p.add_argument("file"); add_common_args(p); p.set_defaults(f=fn)
         return p
     p = P("probe", cmd_probe); p.add_argument("--depth", type=int, default=3); p.add_argument("--max-outline", type=int, default=60)
-    p = P("lines", cmd_lines); p.add_argument("range")
+    p = P("lines", cmd_lines)
+    p.add_argument("range", nargs="+", help="satir araligi: 48 62 | 48:62 | 48-62 | 48: | :62 | 48 +20")
+    p.epilog = "ornek: textview.py lines app.rs 48 62   (ya da 48:62 / 48-62)"
     p = P("head", cmd_head); p.add_argument("-n", type=int, default=40)
     p = P("tail", cmd_tail); p.add_argument("-n", type=int, default=40)
-    p = P("grep", cmd_grep); p.add_argument("regex"); p.add_argument("-C", type=int, default=0)
-    p.add_argument("-m", type=int, default=50); p.add_argument("--case", action="store_true"); p.add_argument("--width", type=int, default=400)
+    p = P("grep", cmd_grep); p.add_argument("regex")
+    p.add_argument("-C", type=int, default=0, help="eslesmenin oncesi ve sonrasi N satir")
+    p.add_argument("-A", type=int, help="eslesmeden sonra N satir (fonksiyon govdesi icin)")
+    p.add_argument("-B", type=int, help="eslesmeden once N satir")
+    p.add_argument("-m", type=int, default=50, help="en fazla gosterilecek eslesme (klasorde toplam)")
+    p.add_argument("-g", "--glob", help="klasorde dosya suzgeci, virgulle: '*.ts,*.svelte'")
+    p.add_argument("-F", "--fixed", action="store_true", help="REGEX'i duz metin olarak ara")
+    p.add_argument("-l", "--files-only", action="store_true", help="klasorde yalnizca eslesen dosyalar ve eslesme sayilari")
+    p.add_argument("--case", action="store_true"); p.add_argument("--width", type=int, default=400)
+    p.epilog = ("ornekler: grep engine.rs 'fn pause' -A 25 | grep src 'requestUserAttention' -g '*.ts,*.svelte' -C 2\n"
+                "klasorde .gitignore'a uyulur (git ls-files); her satir 'dosya:satir' ile baslar")
+    p.formatter_class = argparse.RawDescriptionHelpFormatter
     p = P("templates", cmd_templates); p.add_argument("--level"); p.add_argument("--top", type=int, default=30)
     p.add_argument("--rare", type=int, default=0); p.add_argument("--width", type=int, default=220)
     p = P("section", cmd_section); p.add_argument("regex")
     p = P("strings", cmd_strings); p.add_argument("--min", type=int, default=6)
     a = ap.parse_args()
-    a.f(a)
+    if getattr(a, "fixed", False):
+        a.regex = re.escape(a.regex)
+    if not os.path.exists(a.file):
+        sys.exit(f"Bulunamadi: {a.file}")
+    if os.path.isdir(a.file) and a.cmd != "grep":
+        sys.exit(f"'{a.file}' bir klasor; '{a.cmd}' dosya ister. Klasorde arama: textview.py grep <klasor> REGEX [-g '*.ts']; "
+                 f"genel bakis: readeff.py <klasor> ya da codemap.py <klasor>")
+    try:
+        a.f(a)
+    except (OSError, UnicodeError) as e:
+        sys.exit(f"Okunamadi: {a.file}: {e}")
 
 
 if __name__ == "__main__":

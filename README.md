@@ -41,7 +41,7 @@ dosya ──► readeff.py ──► tür tespiti ──► ucuz harita (probe) 
 | 📊 Excel, CSV, ODS, JSONL, SQLite, Parquet | `dataview.py` | sütun profili (tip, boş, min/max/ort, en sık değerler), örnek satırlar | **`sql "SELECT … FROM t"`**, `head`, `rows`, `grep` |
 | 🌳 JSON, YAML, TOML, XML | `dataview.py` | şema ağacı (anahtar, tip, aralık, örnek) | `get 'items[0:3].user'` |
 | 📜 Log, TXT, Markdown | `textview.py` | başlıklar (satır no), log seviyeleri, zaman aralığı, şablonlar | `templates`, `grep -C 2`, `section` |
-| 💻 Kod (Python, C/C++, JS/TS, Java, C#, Go, Rust…) | `codemap.py` | sınıf, fonksiyon, metot ve satır aralıkları | yalnızca gereken aralık |
+| 💻 Kod (Python, C/C++, JS/TS, Svelte, Vue, Java, C#, Go, Rust…) | `codemap.py` | sınıf, fonksiyon, metot ve satır aralıkları; struct alanları (`--fields`); Svelte/Vue şablon blokları | `--grep AD`, `lines 48 62`, klasörde `grep -A 25 -g '*.ts'` |
 | 🖼️ Görseller | `imgview.py` | boyut ve Read maliyeti (token) | `thumb --grid`, `crop`, `shrink`, `tiles` |
 | 📦 Zip, Tar, Jar, Whl | `zipview.py` | ağaç, istatistik, güvenlik uyarıları | `grep`, `cat`, güvenli `extract` |
 | 🎬 Medya, eski doc/ppt, bilinmeyen ikili | `readeff.py` / `textview.py` | temel bilgi, okunabilir metin parçaları | `strings` |
@@ -102,7 +102,8 @@ $RE = "$env:USERPROFILE\.claude\skills\readeff\scripts"
 python -P "$RE\readeff.py" rapor.pdf                                # otomatik harita
 python -P "$RE\dataview.py" sql satis.xlsx "SELECT Sehir, SUM(Tutar) FROM t GROUP BY 1"
 python -P "$RE\textview.py" templates app.log --level ERROR         # 20k satır → birkaç düzine şablon
-python -P "$RE\codemap.py" src\                                     # kod haritası
+python -P "$RE\codemap.py" src\ --grep pause                         # kod haritası, isimle süzülmüş
+python -P "$RE\textview.py" grep src "fn pause" -A 25 -g "*.rs"     # klasörde arama + fonksiyon gövdesi
 python -P "$RE\readeff.py" tok dosya.txt                            # token say
 ```
 
@@ -136,7 +137,7 @@ file ──► readeff.py ──► type detection ──► cheap map (probe) �
 | 📊 Excel, CSV, ODS, JSONL, SQLite, Parquet | `dataview.py` | column profile (type, nulls, min/max/mean, top values), sample rows | **`sql "SELECT … FROM t"`**, `head`, `rows`, `grep` |
 | 🌳 JSON, YAML, TOML, XML | `dataview.py` | schema tree (keys, types, ranges, examples) | `get 'items[0:3].user'` |
 | 📜 Logs, TXT, Markdown | `textview.py` | headings with line numbers, log levels, time span, templates | `templates`, `grep -C 2`, `section` |
-| 💻 Code (Python, C/C++, JS/TS, Java, C#, Go, Rust…) | `codemap.py` | classes, functions, methods with line ranges | only the needed range |
+| 💻 Code (Python, C/C++, JS/TS, Svelte, Vue, Java, C#, Go, Rust…) | `codemap.py` | classes, functions, methods with line ranges; struct fields (`--fields`); Svelte/Vue template blocks | `--grep NAME`, `lines 48 62`, folder-wide `grep -A 25 -g '*.ts'` |
 | 🖼️ Images | `imgview.py` | size and Read cost in tokens | `thumb --grid`, `crop`, `shrink`, `tiles` |
 | 📦 Zip, Tar, Jar, Whl | `zipview.py` | tree, stats, safety warnings | `grep`, `cat`, safe `extract` |
 | 🎬 Media, legacy doc/ppt, unknown binaries | `readeff.py` / `textview.py` | basic info, readable text runs | `strings` |
@@ -197,7 +198,8 @@ RE=~/.claude/skills/readeff/scripts
 python -P $RE/readeff.py report.pdf                                 # automatic map
 python -P $RE/dataview.py sql sales.xlsx "SELECT City, SUM(Total) FROM t GROUP BY 1"
 python -P $RE/textview.py templates app.log --level ERROR           # 20k lines → a few dozen templates
-python -P $RE/codemap.py src/                                       # code map
+python -P $RE/codemap.py src/ --grep pause                          # code map filtered by name
+python -P $RE/textview.py grep src "fn pause" -A 25 -g "*.rs"       # folder-wide search + function body
 python -P $RE/readeff.py tok file.txt                               # count tokens
 ```
 
