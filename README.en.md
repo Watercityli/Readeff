@@ -24,11 +24,37 @@ A [Claude Code](https://claude.com/claude-code) skill
 
 When Claude Code reads a large PDF, spreadsheet, log or source file directly, it can burn hundreds of thousands of tokens. **Readeff** first builds a cheap **map** of the file (structure, size, stats) and then reads only the page, section, rows, line range or image region that is needed. Many small files are read in **one call, compacted losslessly**.
 
+### 🗺️ The mapping system
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/charts/mapping-en-dark.svg"><img src="docs/charts/mapping-en-light.svg" width="100%" alt="Mapping system: file, router, seven type tools, map, targeted read, coverage ledger and verify"></picture>
+
+1. **Router** (`readeff.py`) detects the type from the extension and the first bytes, converts legacy formats (`.doc`, `.ppt`) with LibreOffice when present, and hands the file to one of seven tools.
+2. **Map** (probe) shows the skeleton, not the content: headings and sections with line/page addresses, the approximate token size of each part, table/image/code pages, column statistics. Repeats where only numbers change (`Section 1…15`, `df0…df14`) fold into one line. A map is usually **1–5%** of the file.
+3. **Targeted read** fetches only the needed part by its address: `text -p 47`, `section 'Title'`, `sql "SELECT …"`, `lines 120 180`.
+4. **Coverage ledger** marks every part shown in full; the unread range decides the next step. **verify** compares the output word by word with an independent extraction.
+5. **Cache** keeps the map of big files and PDF page text, so later steps on the same file return instantly. **Read hooks** stop whole reads of big files and record what Read showed.
+
+Small files skip the map: `readeff.py cat` / `bundle` reads many of them in one call, compacted losslessly.
+
+<details>
+<summary>Example map: 30 KB markdown (~8.8k tokens) → 11 lines</summary>
+
 ```
-file ──► readeff.py ──► type detection ──► cheap map (probe) ──► targeted read ──► coverage: what is still unread?
-                                                         └──► if huge: chunk → sub-agent summaries
-small files ──► readeff.py cat / bundle ──► one call, lossless compaction
+guide.md  30KB  182 satir  kodlama=utf-8  ~8832 token
+Basliklar (satir no; boyut = sonraki basliga kadar; derinlik<=3):
+L1 Proje Kilavuzu  (~97 tok)
+  L3 Bolum 1  (~194 tok)
+    L7 Alt bolum 1.1  (~388 tok)
+  … ayni desende 13 tekrar daha (L15..L159; yalnizca sayilar degisiyor)
+  L171 Bolum 15  (~194 tok)
+    L175 Alt bolum 15.1  (~388 tok)
+[readeff] sonraki: textview.py grep <f> RX -C 2 | section <f> 'BASLIK' | lines <f> a b
 ```
+
+(The tool output is in Turkish; the structure is the point.)
+
+</details>
+
 
 ## 📊 Comparison: direct read vs Readeff
 
@@ -50,13 +76,13 @@ Measured on real files with tiktoken `cl100k`. "Direct" is the full content Clau
 
 | Scenario | Direct | Readeff | Saved |
 |---|---:|---:|---:|
-| 📜 Log file (680k tokens), find errors | 680.8k | 2.4k | **99.6%** |
-| 📊 3,000-row Excel, totals per region (`sql`) | 97.6k | 0.7k | **99.3%** |
+| 📜 Log file (680k tokens), find errors | 680.8k | 2.3k | **99.7%** |
+| 📊 3,000-row Excel, totals per region (`sql`) | 97.6k | 0.6k | **99.4%** |
 | 🗄️ SQLite with 10.5k rows, count | 313k | 0.2k | **99.9%** |
 | 📓 Jupyter notebook with image outputs | 456k | 0.9k | **99.8%** |
 | 🌳 JSON API response, 2,000 records | 136k | 0.5k | **99.6%** |
 | ✉️ E-mail with quoted history + attachment | 72k | 0.2k | **99.7%** |
-| 📄 169-page PDF, one chapter | 74.9k | 2.9k | **96.2%** |
+| 📄 169-page PDF, one chapter | 74.9k | 2.8k | **96.3%** |
 | 📝 DOCX contract, whole (vs raw XML) | 95.1k | 3.4k | **96.5%** |
 | 🖥️ 12-slide deck, one slide | 8k | 0.6k | **93%** |
 | 💻 2.6k-line C++ header, one function | 32.2k | 3.0k | **90.6%** |

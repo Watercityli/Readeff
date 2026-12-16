@@ -24,11 +24,35 @@ Bir [Claude Code](https://claude.com/claude-code) skill'i
 
 Claude Code büyük bir PDF'i, Excel'i, log dosyasını veya kod dosyasını doğrudan okuduğunda yüz binlerce token harcayabilir. **Readeff** önce dosyanın **haritasını** çıkarır (yapı, boyut, istatistik), sonra yalnızca gereken sayfayı, bölümü, satırı ya da görsel bölgesini okutur. Küçük dosyalarda ise birçoğunu **tek çağrıda, kayıpsız sıkıştırarak** okur.
 
+### 🗺️ Haritalama sistemi
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/charts/mapping-tr-dark.svg"><img src="docs/charts/mapping-tr-light.svg" width="100%" alt="Haritalama sistemi: dosya, yönlendirici, yedi tür aracı, harita, hedefli okuma, kapsama defteri ve verify"></picture>
+
+1. **Yönlendirici** (`readeff.py`) türü uzantıdan ve dosyanın ilk baytlarından bulur, eski biçimleri (`.doc`, `.ppt`) varsa LibreOffice ile çevirir ve dosyayı yedi araçtan birine verir.
+2. **Harita** (probe) dosyanın tamamını değil, iskeletini gösterir: başlıklar ve bölümler satır/sayfa adresiyle, her bölümün yaklaşık token boyutu, tablo/görsel/kod sayfaları, sütun istatistikleri. Yalnızca sayıları değişen tekrarlar (`Bölüm 1…15`, `df0…df14`) tek satıra katlanır. Harita genelde dosyanın **%1–5'i** kadardır.
+3. **Hedefli okuma** haritadaki adresle yalnızca gereken parçayı getirir: `text -p 47`, `section 'Başlık'`, `sql "SELECT …"`, `lines 120 180`.
+4. **Kapsama defteri** eksiksiz gösterilen her parçayı işaretler; okunmayan aralık bir sonraki adımı belirler. **verify** çıktıyı bağımsız bir çıkarımla kelime kelime karşılaştırır.
+5. **Önbellek** büyük dosyanın haritasını ve PDF sayfa metnini saklar; aynı dosyada sonraki adımlar anında döner. **Read hook'ları** büyük dosyanın tamamen okunmasını durdurur ve Read'in gösterdiklerini deftere işler.
+
+Küçük dosyalarda harita yerine `readeff.py cat` / `bundle` kullanılır: birçok dosya tek çağrıda, kayıpsız sıkıştırılarak okunur.
+
+<details>
+<summary>Örnek harita: 30 KB markdown (~8.8k token) → 11 satır</summary>
+
 ```
-dosya ──► readeff.py ──► tür tespiti ──► ucuz harita (probe) ──► hedefli okuma ──► coverage: neresi okunmadı?
-                                                          └──► büyükse: parçala → alt agent özetleri
-küçük dosyalar ──► readeff.py cat / bundle ──► tek çağrı, kayıpsız sıkıştırma
+guide.md  30KB  182 satir  kodlama=utf-8  ~8832 token
+Basliklar (satir no; boyut = sonraki basliga kadar; derinlik<=3):
+L1 Proje Kilavuzu  (~97 tok)
+  L3 Bolum 1  (~194 tok)
+    L7 Alt bolum 1.1  (~388 tok)
+  … ayni desende 13 tekrar daha (L15..L159; yalnizca sayilar degisiyor)
+  L171 Bolum 15  (~194 tok)
+    L175 Alt bolum 15.1  (~388 tok)
+[readeff] sonraki: textview.py grep <f> RX -C 2 | section <f> 'BASLIK' | lines <f> a b
 ```
+
+</details>
+
 
 ## 📊 Karşılaştırma: doğrudan okuma ve Readeff
 
@@ -50,13 +74,13 @@ küçük dosyalar ──► readeff.py cat / bundle ──► tek çağrı, kay�
 
 | Senaryo | Doğrudan | Readeff | Kazanç |
 |---|---:|---:|---:|
-| 📜 Log dosyası (680k token), hataları bul | 680.8k | 2.4k | **%99.6** |
-| 📊 3000 satırlık Excel, bölge toplamı (`sql`) | 97.6k | 0.7k | **%99.3** |
+| 📜 Log dosyası (680k token), hataları bul | 680.8k | 2.3k | **%99.7** |
+| 📊 3000 satırlık Excel, bölge toplamı (`sql`) | 97.6k | 0.6k | **%99.4** |
 | 🗄️ 10.5k satırlı SQLite, sayım | 313k | 0.2k | **%99.9** |
 | 📓 Jupyter notebook (görsel çıktılı) | 456k | 0.9k | **%99.8** |
 | 🌳 2000 kayıtlı JSON API yanıtı | 136k | 0.5k | **%99.6** |
 | ✉️ E-posta (alıntı geçmişi + ek) | 72k | 0.2k | **%99.7** |
-| 📄 169 sayfalık PDF, bir bölüm | 74.9k | 2.9k | **%96.2** |
+| 📄 169 sayfalık PDF, bir bölüm | 74.9k | 2.8k | **%96.3** |
 | 📝 DOCX sözleşme, tamamı (ham XML'e karşı) | 95.1k | 3.4k | **%96.5** |
 | 🖥️ 12 slaytlık sunum, tek slayt | 8k | 0.6k | **%93** |
 | 💻 C++ header 2.6k satır, bir fonksiyon | 32.2k | 3.0k | **%90.6** |

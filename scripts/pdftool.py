@@ -273,7 +273,36 @@ def heuristic_headings(pages, depth, skip=()):
                 continue
             if s not in seen:
                 res.append((i, s)); seen.add(s)
-    return res
+    return tidy_headings(res)
+
+
+def tidy_headings(res):
+    """Drop numbered list items ("1. Set ...") when the document numbers its sections "1.2 Title", and a section
+    number seen again later (running chapter headers like "2 Plugins  Tool3")."""
+    num = lambda s: (re.match(r"(\d+(?:\.\d+)*)(\.?)\s", s) or [None, None, None])  # noqa: E731
+    section_style = sum(1 for _, s in res if num(s)[1] and "." in num(s)[1] and not num(s)[2]) >= 5
+    out, nums = [], set()
+    for p, s in res:
+        m = num(s)
+        if m[1]:
+            if section_style and m[2] and "." not in m[1]:
+                continue
+            if m[1] in nums:
+                continue
+            nums.add(m[1])
+        out.append((p, s))
+    return out
+
+
+def fmt_headings(hs):
+    """'s.N: a · b' - headings on the same page share one line."""
+    out = []
+    for p, s in hs:
+        if out and out[-1][0] == p:
+            out[-1][1].append(s)
+        else:
+            out.append((p, [s]))
+    return [f"s.{p}: " + " · ".join(ss) for p, ss in out]
 
 
 def toc_pages(pages, limit=8):
@@ -363,12 +392,13 @@ def cmd_probe(a):
     else:
         hs = heuristic_headings(pages, a.depth, set(tp))
         print(f"\nBaslik adaylari (sezgisel, numarali, derinlik<={a.depth}; {len(hs)} aday):")
-        for p, s in hs[: a.max_toc]:
-            print(f"s.{p}: {s}")
+        print("\n".join(fmt_headings(hs[: a.max_toc])))
         if len(hs) > a.max_toc:
             print(f"... (+{len(hs)-a.max_toc}; --max-toc / --depth ile ayarla)")
-    print(f"\nAraclar: pdftotext={'var' if find_pdftotext() else 'YOK'}  PyMuPDF={'var' if try_import('fitz') else 'yok'}  "
-          f"pypdf={'var' if try_import('pypdf') else 'yok'}  tesseract={'var' if shutil.which('tesseract') else 'yok'}")
+    miss = [n for n, ok in (("pdftotext", find_pdftotext()), ("PyMuPDF", try_import("fitz")), ("pypdf", try_import("pypdf")),
+                            ("tesseract", shutil.which("tesseract"))) if not ok]
+    if miss:
+        print(f"\nEksik istege bagli araclar: {', '.join(miss)} (kurulum: SKILL.md 5; sormadan kurma)")
 
 
 def cmd_text(a):

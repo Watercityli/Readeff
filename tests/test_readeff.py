@@ -177,6 +177,27 @@ class T(unittest.TestCase):
         self.assertEqual(out1.split("[readeff] sonraki")[0].strip(),
                          out2.split("[readeff] (onbellekten")[0].strip())
 
+    def test_pdf_heading_tidy(self):
+        sys.path.insert(0, SCRIPTS)
+        import pdftool
+        hs = [(8, "1 Giris"), (9, "1.1 Kapsam"), (10, "1.2 Kurulum"), (10, "1.3 Ayarlar"), (11, "1. Dosyayi ac"),
+              (12, "1.4 Ipuclari"), (13, "2 Eklentiler"), (14, "2.1 Genel"), (30, "2 Eklentiler  Arac3")]
+        out = pdftool.tidy_headings(hs)
+        self.assertNotIn((11, "1. Dosyayi ac"), out)
+        self.assertNotIn((30, "2 Eklentiler  Arac3"), out)
+        self.assertIn((14, "2.1 Genel"), out)
+        self.assertIn("s.10: 1.2 Kurulum · 1.3 Ayarlar", pdftool.fmt_headings(out))
+        # documents without "1.2"-style numbering keep "1." headings
+        self.assertEqual(pdftool.tidy_headings([(1, "1. Giris"), (2, "2. Yontem")]), [(1, "1. Giris"), (2, "2. Yontem")])
+
+    def test_diagram_builds(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(HERE), "docs", "charts"))
+        import make_diagram
+        for lang in make_diagram.TXT:
+            svg = make_diagram.diagram("dark", lang)
+            self.assertTrue(svg.startswith("<svg") and svg.endswith("</svg>"))
+            self.assertIn("codemap", svg)
+
     def test_html_title(self):
         out, _ = run("docview.py", "text", self.f("page.html"), "--max-tokens", "0")
         self.assert_markers(out, ["Sayfa Basligi Ornek", "t2 hucre"], "html")
