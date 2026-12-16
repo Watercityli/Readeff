@@ -152,7 +152,16 @@ def rx_spans(src, ext=""):
         for p in patterns:
             m = p.match(l)
             if m:
-                found.append((len(m.group("i").expandtabs(4)), i, s[:110]))
+                start = i
+                if cfam and s.startswith(":"):        # ctor init list: the name is on the line(s) above
+                    k = i - 2
+                    while k >= 0 and not lines[k].strip():
+                        k -= 1
+                    prev = lines[k].strip() if k >= 0 else ""
+                    if "(" not in prev or prev.endswith((";", "}")):
+                        break
+                    s, start = prev, k + 1
+                found.append((len(m.group("i").expandtabs(4)), start, s[:110]))
                 break
     if not found:
         return []
@@ -388,14 +397,26 @@ def py_fields(src):
 
 
 def fmt(syms, extra=None):
-    out = []
-    for ind, a, b, s in syms:
+    """One line per symbol; consecutive siblings with the identical signature (overloads, #if branches)
+    share one line listing every range."""
+    out, i = [], 0
+    rng = lambda a, b: f"L{a}" + (f"-{b}" if b and b != a else "")  # noqa: E731
+    while i < len(syms):
+        ind, a, b, s = syms[i]
         if a == 0:
             out.append(f"  {s[:160]}")
-        else:
-            out.append(f"  {ind}L{a}" + (f"-{b}" if b and b != a else "") + f"  {s}")
-            if extra and a in extra:
-                out.append(f"  {ind}    ↳ {extra[a]}")
+            i += 1
+            continue
+        group = [(a, b)]
+        j = i + 1
+        while (j < len(syms) and syms[j][0] == ind and syms[j][3] == s and syms[j][1]
+               and not (extra and (a in extra or syms[j][1] in extra))):
+            group.append((syms[j][1], syms[j][2]))
+            j += 1
+        out.append(f"  {ind}" + ", ".join(rng(x, y) for x, y in group) + f"  {s}")
+        if extra and a in extra:
+            out.append(f"  {ind}    ↳ {extra[a]}")
+        i = j
     return out
 
 

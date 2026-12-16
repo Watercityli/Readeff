@@ -55,17 +55,65 @@ def spaced_pages(pages):
     return [i for i, p in enumerate(pages, 1) if len(SPACED.findall(p)) >= 2]
 
 
+def pdf_page_count(exe, pdf):
+    info = os.path.join(os.path.dirname(exe), "pdfinfo" + (".exe" if exe.lower().endswith(".exe") else ""))
+    if not os.path.exists(info):
+        import shutil
+        info = shutil.which("pdfinfo")
+    if info:
+        r = subprocess.run([info, pdf], capture_output=True)
+        m = re.search(rb"^Pages:\s+(\d+)", r.stdout, re.M)
+        if m:
+            return int(m.group(1))
+    with open(pdf, "rb") as f:                      # page-tree root /Count (absent if inside object streams)
+        counts = [int(x) for x in re.findall(rb"/Type\s*/Pages\b[^>]*?/Count\s+(\d+)|/Count\s+(\d+)[^>]*?/Type\s*/Pages\b",
+                                             f.read()) for x in x if x]
+    return max(counts) if counts else 0
+
+
+def _beyond_last(cmd, n):
+    """True if the PDF really has no page n+1 (guards a wrong page count before trusting a split)."""
+    r = subprocess.run(cmd[:-2] + ["-f", str(n + 1), "-l", str(n + 1)] + cmd[-2:], capture_output=True)
+    return not r.stdout.strip(b"\f \r\n")
+
+
+def _pdftotext(cmd, first=None, last=None):
+    rng = ["-f", str(first), "-l", str(last)] if first else []
+    r = subprocess.run(cmd[:-2] + rng + cmd[-2:], capture_output=True)
+    if r.returncode != 0 and not r.stdout:
+        sys.exit("pdftotext hata: " + r.stderr.decode("utf-8", "replace")[:500])
+    pages = r.stdout.decode("utf-8", "replace").split("\f")
+    if pages and not pages[-1].strip():
+        pages = pages[:-1]
+    return pages
+
+
 def extract_pages(pdf, layout=False, raw_order=False):
-    """Return list of page texts (index 0 = page 1)."""
+    """Return list of page texts (index 0 = page 1). Cached per file version; big PDFs are split across
+    parallel pdftotext processes (identical per-page output)."""
+    from _common import cache_get, cache_put, file_key
+    key = file_key(pdf, "pages", layout, raw_order)
+    hit = cache_get("pdf", key)
+    if hit is not None:
+        return hit
     exe = find_pdftotext()
     if exe:
         cmd = [exe, "-enc", "UTF-8"] + (["-layout"] if layout else []) + (["-raw"] if raw_order else []) + [pdf, "-"]
-        r = subprocess.run(cmd, capture_output=True)
-        if r.returncode != 0 and not r.stdout:
-            sys.exit("pdftotext hata: " + r.stderr.decode("utf-8", "replace")[:500])
-        pages = r.stdout.decode("utf-8", "replace").split("\f")
-        if pages and not pages[-1].strip():
-            pages = pages[:-1]
+        n = pdf_page_count(exe, pdf) if os.path.getsize(pdf) > 1024 * 1024 else 0
+        workers = min(os.cpu_count() or 1, 8, n // 20)
+        if workers >= 2:
+            from concurrent.futures import ThreadPoolExecutor
+            step = -(-n // workers)
+            parts = [(a, min(a + step - 1, n)) for a in range(1, n + 1, step)]
+            with ThreadPoolExecutor(workers) as ex:
+                chunks = list(ex.map(lambda r: _pdftotext(cmd, *r), parts))
+            if all(len(c) == b - a + 1 for c, (a, b) in zip(chunks, parts)) and _beyond_last(cmd, n):
+                pages = [p for c in chunks for p in c]
+            else:                                   # page split disagreed (odd PDF): one sequential pass
+                pages = _pdftotext(cmd)
+        else:
+            pages = _pdftotext(cmd)
+        cache_put("pdf", key, pages)
         return pages
     fitz = try_import("fitz")
     if fitz:

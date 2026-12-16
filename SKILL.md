@@ -75,11 +75,13 @@ python -P "$RE/readeff.py" bundle src/components -g '*.svelte,*.ts'    # klasör
 | svg, npy | `readeff.py` | SVG: boyut, öğe sayıları, tüm metin/title öğeleri; NPY: dtype, shape | `textview.py lines` |
 
 ## 3. Türe göre ipuçları
+- Probe haritasında `… ayni desende N tekrar daha (L15..L159; yalnizca sayilar degisiyor)` satırı, aradaki başlık/hücrelerin ilk ve son örnekle aynı kalıpta olduğunu söyler; içerik değil yalnızca harita kısaltılır. Kısaltmasız harita: `READEFF_FULL_MAP=1` ortam değişkeniyle çalıştır.
 
 ### PDF
 - `probe` çıktısında "TARANMIS PDF olası" uyarısı çıkarsa metin katmanı yoktur. Kurulum gerektirmeyen yol: Read ile 20'şer sayfalık gruplar halinde görsel oku; bunu alt agent yapsın, metni `<ad>-ocr.txt` dosyasına yazsın. OCR kurulursa: `ocrmypdf -l tur+eng --skip-text in.pdf out.pdf`, sonra normal akış.
 - Tablolar için önce `text -p N --layout` dene (sütun hizası korunur). Yalnızca bu da yetmezse Read `pages: "N"` ile görsel oku (bir istekte en fazla 20 sayfa; 10 sayfadan uzun PDF'lerde `pages` zorunlu).
 - PyMuPDF kuruluysa `render <pdf> <sayfa> out.png --clip 0,0.4,1,0.8` ile sayfanın yalnızca bir bölgesini görsele çevirebilirsin.
+- Büyük PDF'ler paralel çıkarılır ve sayfa metni önbelleğe alınır: probe'dan sonraki `text -p`, `find`, `chunk` çağrıları anında döner.
 - `probe` "Harf aralikli metin" sayfası gösterirse (kod örneklerinde `s t a t i c`) o sayfaları `text -p N --raw-order` ile oku.
 - `text`, tekrar eden üst/alt bilgileri sayfalardan çıkarıp sonda bir kez listeler, tirelemeyi birleştirir ve her sayfaya `=== s.N ===` işareti koyar (atıf için). Metin katmanı olmayan sayfada bunu açıkça yazar.
 - `text --tables` (PyMuPDF varsa) sayfadaki tabloları markdown tablo olarak ekler. `ocr <pdf> -p 3-5` tesseract ile taranmış sayfaları metne çevirir. `render` PyMuPDF yoksa poppler `pdftoppm` ile çalışır.
@@ -144,6 +146,7 @@ python -P "$RE/readeff.py" bundle src/components -g '*.svelte,*.ts'    # klasör
 
 ## 5. Güncelleme, gereksinimler ve isteğe bağlı kurulum
 - Skill klasörü bir git klonudur: güncellemek için skill klasöründe `git pull`. Testler: `python -m unittest discover -s tests`.
+- Önbellek `~/.cache/readeff` altında: büyük dosyaların probe çıktısı ve PDF sayfa metni (dosya değişince geçersiz olur). Boyut sınırı `READEFF_CACHE_MB` (varsayılan 300, en eski kullanılan önce silinir); kapatmak için `READEFF_NO_CACHE=1`, tek seferlik `--no-cache`.
 - **Zorunlu:** Python 3.11+ (betikler yalnızca standart kütüphaneyi kullanır).
 - **PDF için:** `pdftotext` (poppler). Windows'ta Git for Windows ile gelir (`C:\Program Files\Git\mingw64\bin`); betik PATH'te olmasa da bulur. Alternatif: PyMuPDF veya pypdf.
 - **Görsel düzenleme için:** Pillow. **YAML için:** PyYAML. **Token sayımı (`tok`) için:** tiktoken (yoksa tahmin kullanılır).

@@ -30,13 +30,13 @@ MEDIA_EXT = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac", ".mp4", ".mkv", ".
 LEGACY = {".doc", ".ppt", ".msg", ".pages", ".key", ".wpd", ".pub", ".vsd"}
 
 NEXT = {
-    "pdftool": "find <pdf> REGEX | text <pdf> -p 3-7 | chunk <pdf> <dir> -n 15 | Read pages=N (yalnizca az-metinli/tablo sayfasi)",
-    "docview": "text <f> -s 'BASLIK' | text <f> -r 3-7 | find <f> REGEX | media <f> <bosdir>",
-    "dataview": "head <f> -n 10 | sql <f> \"SELECT ... FROM t\" | grep <f> REGEX | get <f> a.b[0]",
-    "codemap": "Read offset/limit (ya da textview lines <f> a b) ile gereken aralik | codemap <f> --grep AD | --fields | textview grep <f|dir> REGEX -A 25",
-    "textview": "grep <f|dir> REGEX -C 2 (-A/-B, -g '*.ts') | templates <f> --level ERROR | section <f> 'BASLIK' | lines <f> a b | tail <f>",
-    "imgview": "thumb <img> out.png --grid 4 -> crop <img> out.png --box x0,y0,x1,y1 | shrink | tiles",
-    "zipview": "grep <arc> REGEX -g '*.py' | cat <arc> <uye> -r 1:200 | extract <arc> <bosdir> -g 'desen'",
+    "pdftool": "find <f> RX | text <f> -p 3-7 | chunk <f> <dir> -n 15",
+    "docview": "text <f> -s 'BASLIK' | text <f> -r 3-7 | find <f> RX",
+    "dataview": "sql <f> \"SELECT .. FROM t\" | head <f> -n 10 | grep <f> RX | get <f> a.b[0]",
+    "codemap": "<f> --grep AD | --fields; aralik: textview.py lines <f> a b",
+    "textview": "grep <f> RX -C 2 | templates <f> --level ERROR | section <f> 'BASLIK' | lines <f> a b",
+    "imgview": "thumb <f> o.png --grid 4 | crop <f> o.png --box x0,y0,x1,y1",
+    "zipview": "grep <f> RX | cat <f> <uye> | extract <f> <bosdir> -g desen",
 }
 
 
@@ -290,8 +290,27 @@ def install_hook(args):
               f"islenir (read_ledger.py). Gecici kapatma: READEFF_GUARD=off. Claude Code'u yeniden baslat.")
 
 
-def cached_run(cmdline, key_parts, path, no_cache):
-    """Run a probe; cache stdout for big files so repeated probes are instant."""
+def run_tool(tool, argv):
+    """Run scripts/<tool>.py main() in this process (saves a second interpreter start). -> (exit code, stdout bytes|None)."""
+    import importlib
+    mod = importlib.import_module(tool)
+    old = sys.argv
+    sys.argv = [os.path.join(HERE, tool + ".py")] + argv
+    try:
+        mod.main()
+        return 0
+    except SystemExit as e:
+        if isinstance(e.code, str):
+            print(e.code, file=sys.stderr)
+            return 1
+        return e.code or 0
+    finally:
+        sys.argv = old
+
+
+def cached_run(tool, argv, key_parts, path, no_cache):
+    """Run a probe in-process; cache stdout for big files so repeated probes are instant."""
+    import io
     from _common import state_dir, file_key
     big = os.path.getsize(path) > 512 * 1024
     fn = os.path.join(state_dir("probe"), file_key(path, *key_parts) + ".txt") if big and not no_cache else None
@@ -299,19 +318,29 @@ def cached_run(cmdline, key_parts, path, no_cache):
         with open(fn, "rb") as f:
             sys.stdout.flush()
             sys.stdout.buffer.write(f.read())
-        print("[readeff] (onbellekten; dosya degisirse yenilenir, --no-cache ile atla)")
+        print("[readeff] (onbellekten; --no-cache ile yenile)")
         return 0
     if not fn:
         sys.stdout.flush()
-        return subprocess.run(cmdline).returncode
-    r = subprocess.run(cmdline, stdout=subprocess.PIPE)
+        return run_tool(tool, argv)
+    real = sys.stdout
+    buf = io.BytesIO()
+    tmp = io.TextIOWrapper(buf, encoding="utf-8", errors="replace", write_through=True)
+    sys.stdout = tmp
+    try:
+        rc = run_tool(tool, argv)
+        tmp.flush()
+    finally:
+        sys.stdout = real
+        tmp.detach()                      # keep buf open (the wrapper would close it when collected)
+    data = buf.getvalue()
     sys.stdout.flush()
-    sys.stdout.buffer.write(r.stdout)
+    sys.stdout.buffer.write(data)
     sys.stdout.flush()
-    if r.returncode == 0:
+    if rc == 0:
         with open(fn, "wb") as f:
-            f.write(r.stdout)
-    return r.returncode
+            f.write(data)
+    return rc
 
 
 def count_tokens(paths):
@@ -401,11 +430,15 @@ def main():
     if only_which:
         print("Sonraki komutlar: " + NEXT.get(tool, "-"))
         return
-    rc = cached_run([sys.executable, "-P", script] + ([cmd] if cmd else []) + [path] + extra,
-                    [tool, cmd or ""] + extra, path, no_cache)
-    print(f"\n[readeff] betik klasoru: {HERE}   (calistir: python -P \"{script}\" ...)"
-          f"\n[readeff] sonraki: " + NEXT.get(tool, "")
-          + "\n[readeff] probe bir OZETTIR, okuma sayilmaz. Tam okunanlari gormek: readeff.py coverage <f>; kayipsizlik: readeff.py verify <f>")
+    try:
+        rc = cached_run(tool, ([cmd] if cmd else []) + [path] + extra, [tool, cmd or ""] + extra, path, no_cache)
+        print(f"\n[readeff] sonraki: python -P \"{script}\" " + NEXT.get(tool, ""))
+        sys.stdout.flush()
+    except (BrokenPipeError, OSError) as e:
+        if isinstance(e, BrokenPipeError) or getattr(e, "filename", None) is None:
+            from _common import quiet_broken_pipe
+            quiet_broken_pipe()
+        raise
     sys.exit(rc)
 
 

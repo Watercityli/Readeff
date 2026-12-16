@@ -14,7 +14,7 @@ import argparse, os, re, sys
 from collections import Counter, deque, OrderedDict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import emit, human, decode_bytes, add_common_args, record, detect_encoding, run as _run  # noqa: E402
+from _common import emit, human, decode_bytes, add_common_args, record, detect_encoding, run as _run, collapse_runs  # noqa: E402
 
 LEVEL_RE = re.compile(r"\b(FATAL|CRITICAL|CRIT|ERROR|ERR|SEVERE|WARNING|WARN|NOTICE|INFO|DEBUG|TRACE|VERBOSE)\b|level=(\w+)", re.I)
 LEVEL_NORM = {"WARNING": "WARN", "ERR": "ERROR", "CRIT": "CRITICAL", "SEVERE": "ERROR"}
@@ -112,10 +112,11 @@ def cmd_probe(a):
         print(f"\nBasliklar (satir no; boyut = sonraki basliga kadar; derinlik<={a.depth}):")
         bounds = [h[0] for h in hs] + [n + 1]
         avg = total_chars / max(n, 1)
-        for k, (ln, lv, t) in enumerate(hs[: a.max_outline]):
-            print(f"{'  '*(lv-1)}L{ln} {t[:90]}  (~{int((bounds[k+1]-ln)*avg/3.5)} tok)")
-        if len(hs) > a.max_outline:
-            print(f"... (+{len(hs)-a.max_outline}; --max-outline)")
+        lines = collapse_runs([f"{'  '*(lv-1)}L{ln} {t[:90]}  (~{int((bounds[k+1]-ln)*avg/3.5)} tok)"
+                               for k, (ln, lv, t) in enumerate(hs)])
+        print("\n".join(lines[: a.max_outline]))
+        if len(lines) > a.max_outline:
+            print(f"... (+{len(lines)-a.max_outline} satir; --max-outline)")
     if sum(levels.values()) > max(5, n * 0.2):
         print("\nLog seviyeleri: " + ", ".join(f"{k}={v}" for k, v in levels.most_common()))
         if first_ts:

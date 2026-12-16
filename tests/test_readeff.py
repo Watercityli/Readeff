@@ -126,6 +126,57 @@ class T(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("okunan 5-14,100-149", out)
 
+    def test_collapse_runs_map_only(self):
+        sys.path.insert(0, SCRIPTS)
+        from _common import collapse_runs
+        lines = ["L1 Giris"] + [f"  L{3+i*4} Bolum {i}  (~19{i} tok)" for i in range(1, 11)] + ["L99 Son"]
+        out = collapse_runs(lines)
+        self.assertEqual(out[0], "L1 Giris")
+        self.assertEqual(out[-1], "L99 Son")
+        self.assertIn("Bolum 1 ", out[1] + " ")
+        self.assertIn("Bolum 10", out[-2])
+        self.assertTrue(any("8 tekrar" in l for l in out), out)
+        self.assertEqual(collapse_runs(["a", "b", "c"]), ["a", "b", "c"])
+
+    def test_codemap_ctor_names_and_overloads(self):
+        src = ("struct It {\n  It() noexcept\n  : _M_node() { }\n\n  int f(int a)\n  { return a; }\n"
+               "  int f(int a)\n  { return -a; }\n};\n")
+        p = os.path.join(T.tmp, "ctor.cpp")
+        with open(p, "w") as f:
+            f.write(src)
+        out, _ = run("codemap.py", p)
+        self.assertIn("It() noexcept", out)
+        self.assertNotIn(": _M_node()", out)
+        self.assertRegex(out, r"L5-6, L7-8\s+int f\(int a\)")
+
+    @unittest.skipUnless(PDFTOTEXT, "pdftotext yok")
+    def test_pdf_page_cache(self):
+        sys.path.insert(0, SCRIPTS)
+        os.environ["READEFF_STATE"] = T.state
+        import pdftool
+        a = pdftool.extract_pages(self.f("kilavuz.pdf"))
+        b = pdftool.extract_pages(self.f("kilavuz.pdf"))          # from cache
+        self.assertEqual(a, b)
+        self.assertTrue(os.listdir(os.path.join(T.state, "pdf")))
+
+    def test_probe_pipe_closed_quietly(self):
+        r = subprocess.run(f'"{sys.executable}" -P "{os.path.join(SCRIPTS, "readeff.py")}" "{self.f("guide.md")}" | '
+                           f'"{sys.executable}" -c "import sys; sys.stdin.readline()"', shell=True, capture_output=True,
+                           env={**os.environ, "READEFF_STATE": T.state})
+        self.assertNotIn(b"Traceback", r.stderr)
+        self.assertNotIn(b"Exception ignored", r.stderr)
+
+    def test_big_file_probe_cache(self):
+        p = os.path.join(T.tmp, "buyuk.log")
+        with open(p, "w") as f:
+            f.writelines(f"2024-01-01 10:00:{i % 60:02d} INFO istek {i} tamam\n" for i in range(20000))
+        out1, _ = run("readeff.py", p)
+        out2, _ = run("readeff.py", p)
+        self.assertNotIn("Traceback", out1 + out2)
+        self.assertIn("onbellekten", out2)
+        self.assertEqual(out1.split("[readeff] sonraki")[0].strip(),
+                         out2.split("[readeff] (onbellekten")[0].strip())
+
     def test_html_title(self):
         out, _ = run("docview.py", "text", self.f("page.html"), "--max-tokens", "0")
         self.assert_markers(out, ["Sayfa Basligi Ornek", "t2 hucre"], "html")

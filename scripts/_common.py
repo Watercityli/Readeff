@@ -143,6 +143,54 @@ def state_dir(sub=""):
     return d
 
 
+CACHE_MB = int(os.environ.get("READEFF_CACHE_MB", "300"))
+
+
+def prune_cache(sub, limit_mb=None):
+    """Keep a cache folder under its size budget: delete least recently used files first."""
+    limit = (limit_mb if limit_mb is not None else CACHE_MB) * 1024 * 1024
+    d = state_dir(sub)
+    try:
+        fs = [(e.stat().st_atime, e.stat().st_size, e.path) for e in os.scandir(d) if e.is_file()]
+    except OSError:
+        return
+    total = sum(s for _, s, _ in fs)
+    for _, size, path in sorted(fs):
+        if total <= limit:
+            break
+        try:
+            os.remove(path)
+            total -= size
+        except OSError:
+            pass
+
+
+def cache_get(sub, key):
+    import gzip, json
+    fn = os.path.join(state_dir(sub), key + ".json.gz")
+    try:
+        with gzip.open(fn, "rt", encoding="utf-8") as f:
+            v = json.load(f)
+        os.utime(fn)
+        return v
+    except (OSError, ValueError, EOFError):
+        return None
+
+
+def cache_put(sub, key, value):
+    import gzip, json
+    if os.environ.get("READEFF_NO_CACHE"):
+        return
+    fn = os.path.join(state_dir(sub), key + ".json.gz")
+    try:
+        with gzip.open(fn + ".tmp", "wt", encoding="utf-8", compresslevel=3) as f:
+            json.dump(value, f, ensure_ascii=False)
+        os.replace(fn + ".tmp", fn)
+        prune_cache(sub)
+    except OSError:
+        pass
+
+
 def file_key(path, *extra):
     """Stable id of a file *version* (path + size + mtime): edits invalidate coverage and cache."""
     import hashlib
@@ -211,14 +259,68 @@ def fmt_ranges(rs):
     return ",".join(str(a) if a == b else f"{a}-{b}" for a, b in rs) or "-"
 
 
+def quiet_broken_pipe():
+    """Reader closed our stdout (e.g. `| head`): stop silently instead of printing an exception."""
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+    except Exception:
+        pass
+    os._exit(0)
+
+
+def collapse_runs(lines, min_rep=4):
+    """Map lines that repeat one pattern (digits masked; period 1-3) -> first block, one summary line, last block.
+    Used only for maps/outlines (probe), never for content. READEFF_FULL_MAP=1 turns it off."""
+    if os.environ.get("READEFF_FULL_MAP"):
+        return list(lines)
+    key = [re.sub(r" *\d+", " #", l) for l in lines]           # right-aligned numbers ("   9." / "  10.") match
+    out, i, n = [], 0, len(lines)
+    while i < n:
+        best = None
+        for p in (1, 2, 3):
+            r = 1
+            while i + (r + 1) * p <= n and key[i + r * p:i + (r + 1) * p] == key[i:i + p]:
+                r += 1
+            if r >= min_rep and (best is None or r * p > best[0] * best[1]):
+                best = (r, p)
+        if not best:
+            out.append(lines[i])
+            i += 1
+            continue
+        r, p = best
+        hid = [lines[i + k * p] for k in range(1, r - 1)]
+        ids = [m.group(0) for m in (re.search(r"[L#]?\d+", h.strip()) for h in hid) if m]
+        ind = lines[i][:len(lines[i]) - len(lines[i].lstrip())]
+        span = f"{ids[0]}..{ids[-1]}; " if ids else ""
+        out += lines[i:i + p]
+        out.append(f"{ind}… ayni desende {r - 2} tekrar daha ({span}yalnizca sayilar degisiyor)")
+        out += lines[i + (r - 1) * p:i + r * p]
+        i += r * p
+    return out
+
+
 def run(fn, a, path=None):
     """Call a sub-command; turn I/O and format errors into one clear line instead of a traceback."""
     import zipfile
     try:
         return fn(a)
     except BrokenPipeError:
-        pass
-    except (zipfile.BadZipFile, OSError, UnicodeError, ValueError, KeyError) as e:
+        quiet_broken_pipe()
+    except OSError as e:
+        if getattr(e, "filename", None) is None and getattr(e, "errno", None) in (22, 32):
+            try:
+                sys.stdout.flush()
+            except OSError:
+                quiet_broken_pipe()                  # stdout itself is gone
+        return _fail(a, path, e)
+    except (zipfile.BadZipFile, UnicodeError, ValueError, KeyError) as e:
+        return _fail(a, path, e)
+
+
+def _fail(a, path, e):
+    import zipfile
+    if True:
         p = path or getattr(a, "file", None) or getattr(a, "pdf", None) or getattr(a, "path", None) or ""
         extra = ""
         einval = any(isinstance(x, OSError) and getattr(x, "errno", None) == 22 for x in (e, e.__context__))

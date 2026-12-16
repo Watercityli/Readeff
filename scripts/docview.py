@@ -16,7 +16,7 @@ from html.parser import HTMLParser
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import emit, est_tokens, human, md_table, parse_range, read_text, decode_bytes, add_common_args, compress, record, ranges_of, run as _run  # noqa: E402
+from _common import emit, est_tokens, human, md_table, parse_range, read_text, decode_bytes, add_common_args, compress, record, ranges_of, run as _run, collapse_runs  # noqa: E402
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -856,24 +856,29 @@ def cmd_probe(a):
         print(n)
     print()
     if doc.unit_name != "blok":
+        lines = []
         for ui, u in enumerate(doc.units, 1):
-            if ui > a.max_outline:
-                print(f"... (+{len(doc.units)-a.max_outline}; --max-outline)")
-                break
             kinds = {k for k, _, _ in u["blocks"]}
             extra = "".join(f" [{x}]" for x, k in (("tablo", "table"), ("gorsel", "img"), ("not", "note"), ("cikti", "out")) if k in kinds)
             size = est_tokens("\n".join(t for _, _, t in u["blocks"]))
-            print(f"{ui:>4}. {(u['title'] or '')[:80]}  (~{size} tok){extra}")
+            lines.append(f"{ui:>4}. {(u['title'] or '')[:80]}  (~{size} tok){extra}")
+        lines = collapse_runs(lines)
+        print("\n".join(lines[: a.max_outline]))
+        if len(lines) > a.max_outline:
+            print(f"... (+{len(lines)-a.max_outline} satir; --max-outline)")
         return
     heads = [(i, g, l, t) for i, (_, g, k, l, t) in enumerate(fl) if k == "h" and l <= a.depth]
     if heads:
         print(f"Basliklar (#blok, derinlik<={a.depth}; boyut = sonraki basliga kadar):")
-        for n, (i, g, l, t) in enumerate(heads[: a.max_outline]):
+        lines = []
+        for n, (i, g, l, t) in enumerate(heads):
             j = heads[n + 1][0] if n + 1 < len(heads) else len(fl)
             size = est_tokens("\n".join(x[4] for x in fl[i:j]))
-            print(f"{'  '*(l-1)}#{g} {t[:90]}  (~{size} tok)")
-        if len(heads) > a.max_outline:
-            print(f"... (+{len(heads)-a.max_outline}; --max-outline)")
+            lines.append(f"{'  '*(l-1)}#{g} {t[:90]}  (~{size} tok)")
+        lines = collapse_runs(lines)
+        print("\n".join(lines[: a.max_outline]))
+        if len(lines) > a.max_outline:
+            print(f"... (+{len(lines)-a.max_outline} satir; --max-outline)")
     else:
         cand = [(g, t) for (_, g, k, l, t) in fl
                 if k in ("li", "p") and (l or 0) == 0 and len(t.split()) <= 7 and len(t) > 2
