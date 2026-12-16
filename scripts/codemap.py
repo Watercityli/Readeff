@@ -37,9 +37,9 @@ PATTERNS = [
     re.compile(r"^(?P<i>\s*)func\s+(\([^)]*\)\s*)?(?P<n>\w+)"),                                   # go
     re.compile(r"^(?P<i>\s*)(pub(\([^)]*\))?\s+)?(async\s+)?(unsafe\s+)?(fn|struct|enum|trait|impl|mod|type)\s+(?P<n>[\w<>:, ]+?)\s*[({<;:]"),  # rust
     re.compile(r"^(?P<i>\s*)((public|private|protected|internal|static|final|abstract|sealed|partial|override|virtual|async|readonly|open|data|suspend|inline)\s+)*(class|interface|struct|record|enum|object|fun|def)\s+(?P<n>\w+)"),
-    re.compile(r"^(?P<i>\s*)((public|private|protected|internal|static|final|abstract|override|virtual|async|synchronized)\s+)+[\w<>\[\],.? ]+\s+(?P<n>\w+)\s*\([^;]*$"),  # java/c# methods
+    re.compile(r"^(?P<i>\s*)((public|private|protected|internal|static|final|abstract|override|virtual|async|synchronized)\s+)+[\w<>\[\],.? ]+\s+(?P<n>\w+)\s*\((?:[^;]*$|[^)]*\)[^;{]*(?:\{.*\}|=>.*;)\s*$)"),  # java/c# methods (+ one-line bodies)
     re.compile(r"^(?P<i>)(?!(if|for|while|switch|return|else|do)\b)[A-Za-z_][\w:<>*&\s]*?\b(?P<n>[A-Za-z_]\w*(::\w+)?)\s*\([^;]*\)\s*(const\s*)?\{?\s*$"),  # c/c++ top-level fn
-    re.compile(r"^(?P<i>\s+)(static\s+)?(async\s+)?(get\s+|set\s+)?\*?(?!(if|for|while|switch|catch|function|return)\b)(?P<n>#?[\w$]+)\s*\([^)]*\)\s*(:\s*[^{]+)?\{\s*$"),  # js/ts class methods
+    re.compile(r"^(?P<i>\s+)(static\s+)?(async\s+)?(get\s+|set\s+)?\*?(?!(if|for|while|switch|catch|function|return)\b)(?P<n>#?[\w$]+)\s*\([^)]*\)\s*(:\s*[^{]+)?\{(\s*|.*\}\s*;?\s*)$"),  # js/ts class methods (+ one-line bodies)
     re.compile(r"^(?P<i>\s*)(function|filter)\s+(?P<n>[\w-]+)", re.I),                             # powershell
     re.compile(r"^(?P<i>\s*)(?P<n>[\w-]+)\s*\(\)\s*\{"),                                            # sh
     re.compile(r"^(?P<i>\s*)def\s+(?P<n>[\w?!.]+)"),                                                 # ruby

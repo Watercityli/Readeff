@@ -146,7 +146,7 @@ python -P "$RE/readeff.py" bundle src/components -g '*.svelte,*.ts'    # klasör
 `readeff.py install-hook` (proje için `--project .`, kaldırmak için `--uninstall`) Claude Code ayarlarına iki hook ekler. PostToolUse `read_ledger.py`, Read'in gerçekten gösterdiği satır/sayfaları kapsama defterine işler (emin olmadığı aralığı işlemez). PreToolUse `read_guard.py`: offset/limit/pages verilmeden büyük metin (>48 KB, `--kb`), >200 KB PDF ya da Office/arşiv dosyası Read edilmek istenirse çağrı durdurulur ve uygun readeff komutu önerilir. Dosyayı düzenleyeceksen Read'i offset/limit ile çağır. Geçici kapatma: `READEFF_GUARD=off`.
 
 ## 5. Güncelleme, gereksinimler ve isteğe bağlı kurulum
-- Skill klasörü bir git klonudur: güncellemek için skill klasöründe `git pull`. Testler: `python -m unittest discover -s tests`.
+- Skill klasörü bir git klonudur: güncellemek için skill klasöründe `git pull`. Testler: `python -m unittest discover -s tests`. Dil başına kod haritası ölçümü (kaçan/yanlış sembol, adres kaybı, verify, harita boyutu): `python docs/bench/lang_eval.py`.
 - Önbellek `~/.cache/readeff` altında: büyük dosyaların probe çıktısı ve PDF sayfa metni (dosya değişince geçersiz olur). Boyut sınırı `READEFF_CACHE_MB` (varsayılan 300, en eski kullanılan önce silinir); kapatmak için `READEFF_NO_CACHE=1`, tek seferlik `--no-cache`.
 - **Zorunlu:** Python 3.11+ (betikler yalnızca standart kütüphaneyi kullanır).
 - **PDF için:** `pdftotext` (poppler). Windows'ta Git for Windows ile gelir (`C:\Program Files\Git\mingw64\bin`); betik PATH'te olmasa da bulur. Alternatif: PyMuPDF veya pypdf.

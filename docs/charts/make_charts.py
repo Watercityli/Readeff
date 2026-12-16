@@ -6,9 +6,13 @@
 Numbers are tiktoken cl100k measurements on real files (the README tables are the table view).
 Palette: dataviz reference palette (categorical slot 1 blue / slot 2 orange, one-hue blue ordinal ramp),
 validated with validate_palette.js on both surfaces."""
+import json
 import os
 
 OUT = os.path.dirname(os.path.abspath(__file__))
+LANG_JSON = os.path.join(os.path.dirname(OUT), "bench", "lang_eval.json")   # written by docs/bench/lang_eval.py
+LANG_LABEL = {".cpp": "C++", ".cs": "C#", ".go": "Go", ".java": "Java", ".js": "JS", ".kt": "Kotlin", ".php": "PHP",
+              ".py": "Python", ".rb": "Ruby", ".rs": "Rust", ".swift": "Swift", ".ts": "TS"}
 W, H = 400, 250
 FONT = "system-ui,-apple-system,'Segoe UI',Roboto,sans-serif"
 
@@ -29,7 +33,11 @@ TXT = {
         cats3=["12 JS", "6 Python", "3 C++ h"], k3=["Read × N", "cat -n", "cat"],
         t4="İçerik kaybı", s4="verify: bağımsız ham çıkarımla kelime kelime",
         hero="0", hero_sub="kayıp kelime", big="1.43 M ham kelime kontrol edildi",
-        rows=["PDF · HTML · DOCX · PPTX · XLSX", "EPUB · EML · IPYNB · CSV · log", "38 test · Ubuntu + Windows CI"]),
+        rows=["PDF · HTML · DOCX · PPTX · XLSX", "EPUB · EML · IPYNB · CSV · log", "39 test · Ubuntu + Windows CI"],
+        t5="Dillere göre kod haritası", s5="haritanın dosyaya oranı, % · kısa olan daha iyi",
+        k5=["tam imza", "uyarlanabilir"],
+        t6="Dillere göre hata ve kayıp", s6="doğru bulunan sembol, % · 12 dil, aynı yapıda dosya",
+        foot6="kaçan {m} · yanlış {f} · kaybolan adres {a} · verify kaybı {v}/12"),
     "en": dict(
         t1="Tokens spent", s1="thousands · shorter is better", direct="Direct Read", re="Readeff",
         cats1=["PDF 169 p.", "DOCX", "Excel 3k", "C++ header"],
@@ -39,7 +47,11 @@ TXT = {
         cats3=["12 JS", "6 Python", "3 C++ h"], k3=["Read × N", "cat -n", "cat"],
         t4="Content lost", s4="verify: word by word vs an independent raw extraction",
         hero="0", hero_sub="missing words", big="1.43 M raw words checked",
-        rows=["PDF · HTML · DOCX · PPTX · XLSX", "EPUB · EML · IPYNB · CSV · log", "38 tests · Ubuntu + Windows CI"]),
+        rows=["PDF · HTML · DOCX · PPTX · XLSX", "EPUB · EML · IPYNB · CSV · log", "39 tests · Ubuntu + Windows CI"],
+        t5="Code map by language", s5="map size as % of the file · shorter is better",
+        k5=["full signatures", "adaptive"],
+        t6="Errors and loss by language", s6="symbols found correctly, % · 12 languages, same file shape",
+        foot6="missed {m} · false {f} · lost addresses {a} · verify loss {v}/12"),
 }
 
 TOKENS = [(74.9, 2.8), (95.1, 3.4), (97.6, 0.6), (32.2, 2.3)]
@@ -163,11 +175,67 @@ def chart_lossless(c, t):
     return card(c, t["t4"], t["s4"], "".join(out), f'{t["hero"]} {t["hero_sub"]}; {t["big"]}')
 
 
+def load_langs():
+    with open(LANG_JSON, encoding="utf-8") as f:
+        d = json.load(f)
+    return [(LANG_LABEL[k], v) for k, v in d.items()]
+
+
+def chart_langsize(c, t):
+    langs = load_langs()
+    x0, x1, top, y0, vmax = 44, 384, 96, 204, 16
+    band = (x1 - x0) / len(langs)
+    bw, gap = 9, 2
+    out = [legend(c, 22, 78, [(t["k5"][0], c["ord"][0]), (t["k5"][1], c["s1"])]), yaxis(c, x0, x1, y0, top, vmax, [0, 5, 10, 15])]
+    for i, (name, r) in enumerate(langs):
+        gx = x0 + band * i + (band - (2 * bw + gap)) / 2
+        for j, (v, col_) in enumerate(((r["full_pct"], c["ord"][0]), (r["auto_pct"], c["s1"]))):
+            h = v / vmax * (y0 - top)
+            out.append(col(gx + j * (bw + gap), y0, bw, h, col_, r=3))
+        h = r["auto_pct"] / vmax * (y0 - top)
+        out.append(f'<text x="{gx + bw + gap + bw / 2:.1f}" y="{y0 - h - 4:.1f}" font-size="8.5" text-anchor="middle" '
+                   f'fill="{c["ink"]}" style="font-variant-numeric:tabular-nums">{r["auto_pct"]:.0f}</text>')
+        out.append(f'<text x="{x0 + band * i + band / 2:.1f}" y="{y0 + 15}" font-size="9.5" text-anchor="middle" '
+                   f'fill="{c["ink2"]}">{esc(name)}</text>')
+    desc = "; ".join(f"{n}: {r['full_pct']}% -> {r['auto_pct']}%" for n, r in langs)
+    return card(c, t["t5"], t["s5"], "".join(out), desc)
+
+
+def chart_langerr(c, t):
+    langs = load_langs()
+    x0, x1, top, y0 = 44, 384, 80, 186
+    band = (x1 - x0) / len(langs)
+    bw = 15
+    out = [yaxis(c, x0, x1, y0, top, 100, [0, 50, 100])]
+    for i, (name, r) in enumerate(langs):
+        ok = r["symbols"] - r["missed"]
+        pct = 100 * ok / r["symbols"]
+        h = pct / 100 * (y0 - top)
+        x = x0 + band * i + (band - bw) / 2
+        out.append(col(x, y0, bw, h, c["s1"], r=3))
+        out.append(f'<text x="{x + bw / 2:.1f}" y="{y0 - h + 12:.1f}" font-size="8.5" font-weight="600" text-anchor="middle" '
+                   f'fill="#ffffff" style="font-variant-numeric:tabular-nums">{ok}</text>')
+        out.append(f'<text x="{x0 + band * i + band / 2:.1f}" y="{y0 + 15}" font-size="9.5" text-anchor="middle" '
+                   f'fill="{c["ink2"]}">{esc(name)}</text>')
+    m = sum(r["missed"] for _, r in langs)
+    f_ = sum(r["false"] for _, r in langs)
+    a = sum(r["addr_lost"] for _, r in langs)
+    v = sum(not r["lossless"] for _, r in langs)
+    foot = t["foot6"].format(m=m, f=f_, a=a, v=v)
+    good = not (m or f_ or a or v)
+    out.append(f'<circle cx="29" cy="{y0 + 40}" r="7" fill="{c["good"] if good else c["s2"]}"/>'
+               + (f'<path d="M25.6,{y0 + 40} l2.4,2.4 l4.4,-4.6" fill="none" stroke="#ffffff" stroke-width="1.8" '
+                  f'stroke-linecap="round" stroke-linejoin="round"/>' if good else "")
+               + f'<text x="44" y="{y0 + 44}" font-size="11.5" font-weight="600" fill="{c["ink"]}">{esc(foot)}</text>')
+    desc = "; ".join(f"{n}: {r['symbols'] - r['missed']}/{r['symbols']}" for n, r in langs) + "; " + foot
+    return card(c, t["t6"], t["s6"], "".join(out), desc)
+
+
 def main():
     for lang, t in TXT.items():
         for theme, c in THEME.items():
             for name, fn in (("tokens", chart_tokens), ("savings", chart_savings), ("small", chart_small),
-                             ("lossless", chart_lossless)):
+                             ("lossless", chart_lossless), ("langsize", chart_langsize), ("langerr", chart_langerr)):
                 with open(os.path.join(OUT, f"{name}-{lang}-{theme}.svg"), "w", encoding="utf-8", newline="\n") as f:
                     f.write(fn(c, t) + "\n")
     print("ok:", OUT)

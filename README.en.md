@@ -56,6 +56,48 @@ L1 Proje Kilavuzu  (~97 tok)
 </details>
 
 
+### Example code map
+
+A real file: GCC's `stl_tree.h` header (2.6k lines, **21.8k tokens**). The first lines of its map, first with full signatures (`--detail 0`), then in the default adaptive form:
+
+**Full signatures** · whole map 2.6k tokens
+
+```
+L75-2617  namespace std _GLIBCXX_VISIBILITY(default)
+  L97-134  struct _Rb_tree_node_base
+  L138-161  struct _Rb_tree_key_compare
+    L142-146  _Rb_tree_key_compare()
+    L148-150  _Rb_tree_key_compare(const _Key_compare& __comp)
+    L156-159  _Rb_tree_key_compare(_Rb_tree_key_compare&& __x)
+  L164-209  struct _Rb_tree_header
+    L176-185  _Rb_tree_header(_Rb_tree_header&& __x) noexcept
+    L189-199  _M_move_data(_Rb_tree_header& __from)
+    L202-208  _M_reset()
+  L212-237  struct _Rb_tree_node : public _Rb_tree_node_base
+    L220-221  _M_valptr()
+    L224-225  _M_valptr() const
+    L230-231  _M_valptr()
+```
+
+**Adaptive (level 3)** · whole map 1.8k tokens, 8% of the file
+
+```
+L75-2617  namespace std _GLIBCXX_VISIBILITY(default)
+  L97-134  struct _Rb_tree_node_base
+  L138-161  struct _Rb_tree_key_compare
+    L142-146  _Rb_tree_key_compare()
+    L148-150, L156-159  _Rb_tree_key_compare(…1)
+  L164-209  struct _Rb_tree_header
+    L176-185  _Rb_tree_header(…1) noexcept
+    L189-199  _M_move_data(…1)
+    L202-208  _M_reset()
+  L212-237  struct _Rb_tree_node : public _Rb_tree_node_base
+    kisa (4, <= 3 satir): _M_valptr L220,224,230,234
+  L252-321  struct _Rb_tree_iterator
+```
+
+Every symbol keeps its name and line address: the four `_M_valptr` overloads fold into one line and parameter lists become counts. To read a function, use its address (`textview.py lines stl_tree.h 189 199`) or ask for the full signature (`codemap.py stl_tree.h --grep _M_move_data`). (The tool's own words, like `kisa … satir` = "short … lines", are Turkish.)
+
 ## 📊 Comparison: direct read vs Readeff
 
 Measured on real files with tiktoken `cl100k`. "Direct" is the full content Claude would see with `Read`: numbered text lines, the PDF's whole text, the DOCX's raw XML, every spreadsheet row. "Readeff" is the map plus one targeted step.
@@ -69,7 +111,13 @@ Measured on real files with tiktoken `cl100k`. "Direct" is the full content Clau
 <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/charts/small-en-dark.svg"><img src="docs/charts/small-en-light.svg" width="100%" alt="small"></picture></td>
 <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/charts/lossless-en-dark.svg"><img src="docs/charts/lossless-en-light.svg" width="100%" alt="lossless"></picture></td>
 </tr>
+<tr>
+<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/charts/langsize-en-dark.svg"><img src="docs/charts/langsize-en-light.svg" width="100%" alt="code map size by language"></picture></td>
+<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/charts/langerr-en-dark.svg"><img src="docs/charts/langerr-en-light.svg" width="100%" alt="errors and loss by language"></picture></td>
+</tr>
 </table>
+
+The language charts come from `docs/bench/lang_eval.py`: it writes a file of the same shape in 12 languages (6 classes, 96 symbols) and counts missed and false symbols in the map, addresses lost by compaction, and the `verify` result. It also runs in the tests on every push.
 
 <details>
 <summary>📋 All measurements (table)</summary>

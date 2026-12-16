@@ -249,6 +249,16 @@ class T(unittest.TestCase):
                 fast = textview.grep_file(f, rx, 0, 0, 10 ** 6, 400, text=t) if t else ([], 0)
                 self.assertEqual(slow, fast, (pat, rel))
 
+    def test_language_benchmark(self):
+        """docs/bench/lang_eval.py: in all 12 languages no missed/false symbol, no lost address, verify lossless."""
+        sys.path.insert(0, os.path.join(os.path.dirname(HERE), "docs", "bench"))
+        import lang_eval
+        d = tempfile.mkdtemp(dir=T.tmp)
+        for ext in lang_eval.LANGS:
+            r = lang_eval.evaluate(ext, d)
+            self.assertEqual((r["missed"], r["false"], r["addr_lost"], r["lossless"]), (0, 0, 0, True), (ext, r))
+            self.assertLess(r["auto_pct"], r["full_pct"], ext)
+
     def test_html_title(self):
         out, _ = run("docview.py", "text", self.f("page.html"), "--max-tokens", "0")
         self.assert_markers(out, ["Sayfa Basligi Ornek", "t2 hucre"], "html")

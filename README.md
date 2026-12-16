@@ -54,6 +54,48 @@ L1 Proje Kilavuzu  (~97 tok)
 </details>
 
 
+### Örnek kod haritası
+
+Gerçek bir dosya: GCC'nin `stl_tree.h` başlığı (2.6k satır, **21.8k token**). Aynı haritanın ilk satırları, önce tam imzayla (`--detail 0`), sonra varsayılan uyarlanabilir hâliyle:
+
+**Tam imza** · bütün harita 2.6k token
+
+```
+L75-2617  namespace std _GLIBCXX_VISIBILITY(default)
+  L97-134  struct _Rb_tree_node_base
+  L138-161  struct _Rb_tree_key_compare
+    L142-146  _Rb_tree_key_compare()
+    L148-150  _Rb_tree_key_compare(const _Key_compare& __comp)
+    L156-159  _Rb_tree_key_compare(_Rb_tree_key_compare&& __x)
+  L164-209  struct _Rb_tree_header
+    L176-185  _Rb_tree_header(_Rb_tree_header&& __x) noexcept
+    L189-199  _M_move_data(_Rb_tree_header& __from)
+    L202-208  _M_reset()
+  L212-237  struct _Rb_tree_node : public _Rb_tree_node_base
+    L220-221  _M_valptr()
+    L224-225  _M_valptr() const
+    L230-231  _M_valptr()
+```
+
+**Uyarlanabilir (seviye 3)** · bütün harita 1.8k token, dosyanın %8'i
+
+```
+L75-2617  namespace std _GLIBCXX_VISIBILITY(default)
+  L97-134  struct _Rb_tree_node_base
+  L138-161  struct _Rb_tree_key_compare
+    L142-146  _Rb_tree_key_compare()
+    L148-150, L156-159  _Rb_tree_key_compare(…1)
+  L164-209  struct _Rb_tree_header
+    L176-185  _Rb_tree_header(…1) noexcept
+    L189-199  _M_move_data(…1)
+    L202-208  _M_reset()
+  L212-237  struct _Rb_tree_node : public _Rb_tree_node_base
+    kisa (4, <= 3 satir): _M_valptr L220,224,230,234
+  L252-321  struct _Rb_tree_iterator
+```
+
+Her sembolün adı ve satır adresi duruyor: `_M_valptr`'ın dört aşırı yüklemesi tek satıra katlandı, parametre listeleri sayıya indi. Bir fonksiyonu okumak için adresini kullan (`textview.py lines stl_tree.h 189 199`) ya da tam imzayı iste (`codemap.py stl_tree.h --grep _M_move_data`).
+
 ## 📊 Karşılaştırma: doğrudan okuma ve Readeff
 
 Ölçüm gerçek dosyalarla, tiktoken `cl100k` ile yapıldı. "Doğrudan" değeri, Claude'un `Read` ile göreceği tam içeriktir: satır numaralı metin, PDF'in tüm metni, DOCX'in ham XML'i, Excel'in tüm satırları. "Readeff" değeri ise harita ile bir hedefli adımın toplamıdır.
@@ -67,7 +109,13 @@ L1 Proje Kilavuzu  (~97 tok)
 <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/charts/small-tr-dark.svg"><img src="docs/charts/small-tr-light.svg" width="100%" alt="small"></picture></td>
 <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/charts/lossless-tr-dark.svg"><img src="docs/charts/lossless-tr-light.svg" width="100%" alt="lossless"></picture></td>
 </tr>
+<tr>
+<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/charts/langsize-tr-dark.svg"><img src="docs/charts/langsize-tr-light.svg" width="100%" alt="code map size by language"></picture></td>
+<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/charts/langerr-tr-dark.svg"><img src="docs/charts/langerr-tr-light.svg" width="100%" alt="errors and loss by language"></picture></td>
+</tr>
 </table>
+
+Dil grafikleri `docs/bench/lang_eval.py` ile üretilir: 12 dilde aynı yapıda bir dosya (6 sınıf, 96 sembol) yazar, haritada kaçan ve yanlış sembolleri, sıkıştırmada kaybolan adresleri ve `verify` sonucunu sayar. Her push'ta testlerde de çalışır.
 
 <details>
 <summary>📋 Tüm ölçümler (tablo)</summary>
