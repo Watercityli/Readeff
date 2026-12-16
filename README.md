@@ -1,10 +1,6 @@
 <div align="center">
 
-# 📖 Readeff
-
-**Her dosyayı çok daha az token ile, içerik kaybetmeden oku.**
-
-Bir [Claude Code](https://claude.com/claude-code) skill'i
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/charts/hero-tr-dark.svg"><img src="docs/charts/hero-tr-light.svg" width="100%" alt="Readeff: her dosyayı çok daha az token ile, içerik kaybetmeden oku"></picture>
 
 [![tests](https://github.com/Watercityli/Readeff/actions/workflows/tests.yml/badge.svg)](https://github.com/Watercityli/Readeff/actions/workflows/tests.yml)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
@@ -16,9 +12,21 @@ Bir [Claude Code](https://claude.com/claude-code) skill'i
 
 **Türkçe** · [English](README.en.md)
 
+<a href="#nasil">Nasıl çalışır</a> · <a href="#karsilastirma">Karşılaştırma</a> · <a href="#kayipsiz">Kayıpsızlık</a> · <a href="#bicimler">Biçimler</a> · <a href="#kurulum">Kurulum</a> · <a href="#kullanim">Elle kullanım</a>
+
 </div>
 
+> [!TIP]
+> **30 saniyede başla.** Klonla, Claude Code'u yeniden başlat, sonra her zamanki gibi "şu PDF'te iptal koşullarını bul" de. Skill büyük dosyada kendiliğinden devreye girer.
+>
+> ```powershell
+> git clone https://github.com/Watercityli/Readeff "$env:USERPROFILE\.claude\skills\readeff"
+> ```
+> macOS / Linux: `git clone https://github.com/Watercityli/Readeff ~/.claude/skills/readeff` · Ayrıntılar: [Kurulum](#kurulum)
+
 ---
+
+<a id="nasil"></a>
 
 ## Nedir?
 
@@ -96,6 +104,8 @@ L75-2617  namespace std _GLIBCXX_VISIBILITY(default)
 
 Her sembolün adı ve satır adresi duruyor: `_M_valptr`'ın dört aşırı yüklemesi tek satıra katlandı, parametre listeleri sayıya indi. Bir fonksiyonu okumak için adresini kullan (`textview.py lines stl_tree.h 189 199`) ya da tam imzayı iste (`codemap.py stl_tree.h --grep _M_move_data`).
 
+<a id="karsilastirma"></a>
+
 ## 📊 Karşılaştırma: doğrudan okuma ve Readeff
 
 Ölçüm gerçek dosyalarla, tiktoken `cl100k` ile yapıldı. "Doğrudan" değeri, Claude'un `Read` ile göreceği tam içeriktir: satır numaralı metin, PDF'in tüm metni, DOCX'in ham XML'i, Excel'in tüm satırları. "Readeff" değeri ise harita ile bir hedefli adımın toplamıdır.
@@ -141,6 +151,8 @@ Dil grafikleri `docs/bench/lang_eval.py` ile üretilir: 12 dilde aynı yapıda b
 
 Küçük dosyada harita çıkarmanın anlamı yoktur; asıl kazanç tek çağrı ve kayıpsız sıkıştırmadır. Sondaki boşluklar ve art arda boş satırlar atılır, `Read`'in satır numarası öneki kalkar. İçerik değişmez.
 
+<a id="kayipsiz"></a>
+
 ## 🛡️ İçerik kaybı yok: nasıl garanti ediliyor?
 
 | Koruma | Ne yapar |
@@ -164,6 +176,8 @@ Gerçek dosyalarda `verify` sonucu, ham kelimelerin bulunma oranı:
 | JSON API yanıtı | 30,008 | ✅ %100 |
 | PPTX, EPUB, EML, CSV, JSONL, YAML, log, Markdown | — | ✅ %100 |
 
+<a id="bicimler"></a>
+
 ## Desteklenen dosya türleri
 
 | Tür | Araç | Harita ne gösterir | Hedefli okuma |
@@ -180,6 +194,8 @@ Gerçek dosyalarda `verify` sonucu, ham kelimelerin bulunma oranı:
 | 🖼️ Görseller, SVG | `imgview.py` / `readeff.py` | boyut ve Read maliyeti; SVG öğeleri ve metinleri | `thumb --grid`, `crop`, `shrink`, `tiles` |
 | 📦 Zip, Tar, Jar, Whl | `zipview.py` | ağaç, istatistik, güvenlik uyarıları | `grep`, `cat`, güvenli `extract` |
 | 🎬 Medya, NumPy, eski doc/xls/ppt | `readeff.py` | temel bilgi; LibreOffice kuruluysa eski Office dosyası otomatik ve kayıpsız dönüştürülür | `strings` |
+
+<a id="kurulum"></a>
 
 ## Kurulum
 
@@ -211,6 +227,8 @@ python -P "$env:USERPROFILE\.claude\skills\readeff\scripts\readeff.py" install-h
 | PyMuPDF, tesseract, LibreOffice, pyarrow, ffmpeg | İsteğe bağlı | PDF tablo/render, OCR, eski Office dosyaları, Parquet, medya |
 
 Skill, Claude'a kullanıcıya sormadan hiçbir şey kurmamasını söyler; eksik bir araç olduğunda kurulum komutunu yalnızca önerir.
+
+<a id="kullanim"></a>
 
 ## Elle kullanım
 

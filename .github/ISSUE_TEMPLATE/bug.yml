@@ -1,0 +1,39 @@
+name: Okuma hatası / Reading problem
+description: Bir dosya yanlış, eksik ya da hiç okunmadı · A file was read wrong, incompletely or not at all
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Teşekkürler! En faydalısı `verify` çıktısı. · Thanks! The `verify` output helps most.
+        **Gizli içerik paylaşma** · **Do not paste confidential content**: kelimeleri/sayıları değiştirebilirsin · you may replace words/numbers.
+  - type: input
+    id: kind
+    attributes:
+      label: Dosya türü · File type
+      placeholder: PDF 169 sayfa / .xlsx / .rs ...
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Komut ve çıktı · Command and output
+      description: Çalıştırılan readeff komutu ve çıktısı (ya da hata) · The readeff command you ran and what it printed (or the error)
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: verify
+    attributes:
+      label: "`readeff.py verify <dosya>` çıktısı · output"
+      render: text
+  - type: textarea
+    id: expected
+    attributes:
+      label: Beklenen · Expected
+      description: Ne görmeyi bekliyordun? · What did you expect?
+  - type: input
+    id: env
+    attributes:
+      label: Ortam · Environment
+      placeholder: Windows 11, Python 3.12, pdftotext var / yok

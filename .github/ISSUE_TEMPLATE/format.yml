@@ -1,0 +1,21 @@
+name: Yeni biçim ya da dil · New format or language
+description: Readeff'in daha iyi okumasını istediğin bir biçim/dil · A format or language Readeff should read better
+labels: [enhancement]
+body:
+  - type: input
+    id: format
+    attributes:
+      label: Biçim / dil · Format / language
+      placeholder: .dwg, .vsdx, Elixir, Zig ...
+    validations:
+      required: true
+  - type: textarea
+    id: need
+    attributes:
+      label: Ne lazım? · What do you need from it?
+      description: Hangi soruları soruyorsun, haritada ne görmek isterdin? · Which questions do you ask, what should its map show?
+  - type: textarea
+    id: sample
+    attributes:
+      label: Örnek (isteğe bağlı) · Sample (optional)
+      description: Küçük, gizli olmayan bir örnek dosya ya da bağlantısı · A small, non-confidential sample file or link

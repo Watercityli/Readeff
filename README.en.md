@@ -1,10 +1,6 @@
 <div align="center">
 
-# 📖 Readeff
-
-**Read every file with far fewer tokens — without losing content.**
-
-A [Claude Code](https://claude.com/claude-code) skill
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/charts/hero-en-dark.svg"><img src="docs/charts/hero-en-light.svg" width="100%" alt="Readeff: read any file with far fewer tokens, without losing content"></picture>
 
 [![tests](https://github.com/Watercityli/Readeff/actions/workflows/tests.yml/badge.svg)](https://github.com/Watercityli/Readeff/actions/workflows/tests.yml)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
@@ -16,9 +12,21 @@ A [Claude Code](https://claude.com/claude-code) skill
 
 [Türkçe](README.md) · **English**
 
+<a href="#how">How it works</a> · <a href="#compare">Comparison</a> · <a href="#lossless">Lossless</a> · <a href="#formats">Formats</a> · <a href="#install">Install</a> · <a href="#manual">Manual use</a>
+
 </div>
 
+> [!TIP]
+> **Start in 30 seconds.** Clone, restart Claude Code, then ask as usual: "find the cancellation terms in this PDF". The skill kicks in by itself on big files.
+>
+> ```powershell
+> git clone https://github.com/Watercityli/Readeff "$env:USERPROFILE\.claude\skills\readeff"
+> ```
+> macOS / Linux: `git clone https://github.com/Watercityli/Readeff ~/.claude/skills/readeff` · Details: [Installation](#install)
+
 ---
+
+<a id="how"></a>
 
 ## What is it?
 
@@ -98,6 +106,8 @@ L75-2617  namespace std _GLIBCXX_VISIBILITY(default)
 
 Every symbol keeps its name and line address: the four `_M_valptr` overloads fold into one line and parameter lists become counts. To read a function, use its address (`textview.py lines stl_tree.h 189 199`) or ask for the full signature (`codemap.py stl_tree.h --grep _M_move_data`). (The tool's own words, like `kisa … satir` = "short … lines", are Turkish.)
 
+<a id="compare"></a>
+
 ## 📊 Comparison: direct read vs Readeff
 
 Measured on real files with tiktoken `cl100k`. "Direct" is the full content Claude would see with `Read`: numbered text lines, the PDF's whole text, the DOCX's raw XML, every spreadsheet row. "Readeff" is the map plus one targeted step.
@@ -143,6 +153,8 @@ The language charts come from `docs/bench/lang_eval.py`: it writes a file of the
 
 Mapping a small file is pointless; the gain is one call plus lossless compaction. Trailing whitespace and runs of blank lines are removed, and `Read`'s line-number prefix is dropped. The content itself is unchanged.
 
+<a id="lossless"></a>
+
 ## 🛡️ No content loss: how it is guaranteed
 
 | Safeguard | What it does |
@@ -166,6 +178,8 @@ Mapping a small file is pointless; the gain is one call plus lossless compaction
 | JSON API response | 30,008 | ✅ 100% |
 | PPTX, EPUB, EML, CSV, JSONL, YAML, log, Markdown | — | ✅ 100% |
 
+<a id="formats"></a>
+
 ## Supported formats
 
 | Type | Tool | Map shows | Targeted read |
@@ -182,6 +196,8 @@ Mapping a small file is pointless; the gain is one call plus lossless compaction
 | 🖼️ Images, SVG | `imgview.py` / `readeff.py` | size and Read cost; SVG elements and texts | `thumb --grid`, `crop`, `shrink`, `tiles` |
 | 📦 Zip, Tar, Jar, Whl | `zipview.py` | tree, stats, safety warnings | `grep`, `cat`, safe `extract` |
 | 🎬 Media, NumPy, legacy doc/xls/ppt | `readeff.py` | basic info; with LibreOffice installed, legacy Office files are converted automatically and losslessly | `strings` |
+
+<a id="install"></a>
 
 ## Installation
 
@@ -213,6 +229,8 @@ python3 -P ~/.claude/skills/readeff/scripts/readeff.py install-hook   # remove: 
 | PyMuPDF, tesseract, LibreOffice, pyarrow, ffmpeg | Optional | PDF tables/render, OCR, legacy Office, Parquet, media |
 
 The skill tells Claude never to install anything without asking the user; when a tool is missing it only suggests the install command.
+
+<a id="manual"></a>
 
 ## Manual use
 
