@@ -249,6 +249,49 @@ class T(unittest.TestCase):
                 fast = textview.grep_file(f, rx, 0, 0, 10 ** 6, 400, text=t) if t else ([], 0)
                 self.assertEqual(slow, fast, (pat, rel))
 
+    def test_long_lines_clipped_visibly(self):
+        """A long line is never cut silently: the cut is marked, a match deep inside is shown, and a shortened
+        line is not booked as read in the coverage ledger."""
+        d = tempfile.mkdtemp(dir=T.tmp)
+        f = os.path.join(d, "app.min.js")
+        with open(f, "w", encoding="utf-8") as fh:
+            fh.write("x" * 3000 + "needle" + "y" * 900 + "\nshort line\n")
+        out = run("textview.py", "grep", f, "needle")[0]
+        self.assertIn("needle", out)
+        self.assertRegex(out, r"…\[\d+ kr\].*needle.*…\[\+\d+ kr\]")
+        out = run("textview.py", "lines", f, "1", "2", "--width", "100")[0]
+        self.assertIn("…[+3806 kr]", out)
+        self.assertIn("2\tshort line", out)
+        self.assertNotIn("needle", out)
+        self.assertEqual(run("textview.py", "lines", f, "1", "1")[0].count("y"), 900)      # default: full line
+
+    def test_grep_several_files(self):
+        d = tempfile.mkdtemp(dir=T.tmp)
+        for n, t in (("a.js", "function hdr(){}\n"), ("b.css", ".hdr-hidden{}\n"), ("c.txt", "hdr\n")):
+            with open(os.path.join(d, n), "w", encoding="utf-8") as fh:
+                fh.write(t)
+        a, b = os.path.join(d, "a.js"), os.path.join(d, "b.css")
+        for args in ((a + "," + b, "hdr"), (a, b, "hdr")):
+            out = run("textview.py", "grep", *args)[0]
+            self.assertIn("a.js:1:", out)
+            self.assertIn("b.css:1:", out)
+            self.assertNotIn("c.txt", out)
+        self.assertIn("toplam 1 eslesme", run("textview.py", "grep", a, b, "hdr()", "-F")[0])
+        self.assertIn("Bulunamadi", run("textview.py", "grep", a + ",yok.css", "hdr", ok=False)[0])
+
+    def test_output_encoding_override(self):
+        """READEFF_ENCODING (and the PowerShell code-page path) writes a non-UTF-8 code page; letters it lacks
+        stay visible as \\uXXXX instead of being lost."""
+        d = tempfile.mkdtemp(dir=T.tmp)
+        f = os.path.join(d, "tr.txt")
+        with open(f, "w", encoding="utf-8") as fh:
+            fh.write("Aydınlatma şöyle → tamam\n")
+        env = dict(os.environ, READEFF_ENCODING="cp857", READEFF_NO_LEDGER="1")
+        r = subprocess.run([sys.executable, "-P", os.path.join(SCRIPTS, "textview.py"), "lines", f, "1", "1"],
+                           capture_output=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.decode("cp857").split("\t", 1)[1].strip(), "Aydınlatma şöyle \\u2192 tamam")
+
     def test_language_benchmark(self):
         """docs/bench/lang_eval.py: in all 12 languages no missed/false symbol, no lost address, verify lossless."""
         sys.path.insert(0, os.path.join(os.path.dirname(HERE), "docs", "bench"))

@@ -11,9 +11,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import run as _run  # noqa: E402
 from collections import Counter, defaultdict
 
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 ARCH_EXT = (".zip", ".jar", ".war", ".whl", ".apk", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".nupkg")
 MAX_READ = 5 * 1024 * 1024

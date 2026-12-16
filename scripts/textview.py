@@ -14,7 +14,7 @@ import argparse, os, re, sys
 from collections import Counter, deque, OrderedDict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import emit, human, decode_bytes, add_common_args, record, detect_encoding, run as _run, collapse_runs  # noqa: E402
+from _common import emit, human, decode_bytes, add_common_args, record, detect_encoding, run as _run, collapse_runs, merge_ranges  # noqa: E402
 
 LEVEL_RE = re.compile(r"\b(FATAL|CRITICAL|CRIT|ERROR|ERR|SEVERE|WARNING|WARN|NOTICE|INFO|DEBUG|TRACE|VERBOSE)\b|level=(\w+)", re.I)
 LEVEL_NORM = {"WARNING": "WARN", "ERR": "ERROR", "CRIT": "CRITICAL", "SEVERE": "ERROR"}
@@ -146,15 +146,19 @@ def parse_line_range(parts):
 
 def cmd_lines(a):
     s, e = parse_line_range(a.range)
-    out = []
+    out, full = [], []
     for i, l in iter_lines(a.file):
         if i < s:
             continue
         if e and i > e:
             break
-        out.append(f"{i}\t{l}")
-    if emit("\n".join(out), a.max_tokens) and out:
-        record(a.file, "satir", [(s, s + len(out) - 1)])
+        c = clip(l, a.width)
+        out.append(f"{i}\t{c}")
+        if c is l:
+            full.append((i, i))
+    note = clip_note(f"lines {s} {s + len(out) - 1} (--width olmadan)")
+    if emit("\n".join(out) + (f"\n[{note[2:]}]" if note else ""), a.max_tokens) and out:
+        record(a.file, "satir", merge_ranges(full))      # shortened lines are not counted as read
 
 
 def cmd_head(a):
@@ -206,24 +210,44 @@ def prefilter(rx):
     return str_rx, byte_rx, lit, bool(rx.flags & re.I)
 
 
+CLIPPED = [0]   # lines shortened by clip() in this run (for the footer hint)
+
+
+def clip(l, width, at=None):
+    """Shorten a long line VISIBLY: the cut is marked with its size, never silent. With `at` (match offset) the
+    window is centred on the match, so a hit deep inside a minified line is still shown."""
+    if not width or len(l) <= width:
+        return l
+    CLIPPED[0] += 1
+    s = 0 if at is None or at < width * 2 // 3 else min(at - width // 3, len(l) - width)
+    head = f"…[{s} kr] " if s else ""
+    rest = len(l) - s - width
+    return head + l[s:s + width] + (f" …[+{rest} kr]" if rest > 0 else "")
+
+
+def clip_note(how):
+    return f"; {CLIPPED[0]} uzun satir kisaltildi (…[+N kr]), tamami: {how}" if CLIPPED[0] else ""
+
+
 def grep_file(path, rx, A, B, limit, width, prefix="", text=None):
     """Matches with -A/-B context. Returns (output lines, total hits in file). Stops printing after `limit` hits."""
     before = deque(maxlen=B)
     out, hits, after, last = [], 0, 0, 0
     for i, l in (text_lines(text) if text is not None else iter_lines(path)):
-        if rx.search(l):
+        m = rx.search(l)
+        if m:
             hits += 1
             if hits <= limit:
                 first = before[0][0] if before else i
                 if (A or B) and last and first > last + 1:
                     out.append("--")
-                out.extend(f"{prefix}{j}-\t{t[:width]}" for j, t in before)
+                out.extend(f"{prefix}{j}-\t{clip(t, width)}" for j, t in before)
                 before.clear()
-                out.append(f"{prefix}{i}:\t{l[:width]}")
+                out.append(f"{prefix}{i}:\t{clip(l, width, m.start())}")
                 last, after = i, A
             continue
         if after and hits <= limit:
-            out.append(f"{prefix}{i}-\t{l[:width]}")
+            out.append(f"{prefix}{i}-\t{clip(l, width)}")
             last, after = i, after - 1
         elif B:
             before.append((i, l))
@@ -276,11 +300,21 @@ def cmd_grep(a):
         sys.exit(f"Gecersiz regex '{a.regex}': {e}. Duz metin icin --fixed kullan.")
     A = a.A if a.A is not None else a.C
     B = a.B if a.B is not None else a.C
-    if not os.path.isdir(a.file):
+    if not a.paths and not os.path.isdir(a.file):
         out, hits = grep_file(a.file, rx, A, B, a.m, a.width)
-        emit("\n".join(out) + f"\n[toplam {hits} eslesme" + (f"; ilk {a.m} gosterildi, -m ile artir" if hits > a.m else "") + "]", a.max_tokens)
+        emit("\n".join(out) + f"\n[toplam {hits} eslesme" + (f"; ilk {a.m} gosterildi, -m ile artir" if hits > a.m else "")
+             + clip_note("--width 0 ya da lines N N") + "]", a.max_tokens)
         return
-    files, how = text_files(a.file, a.glob)
+    if a.paths:                       # several files/folders: 'a.js,b.css' or a.js b.css
+        files, how = [], "liste"
+        for p in a.paths:
+            if os.path.isdir(p):
+                sub, _ = text_files(p, a.glob)
+                files += [(os.path.join(p, r).replace("\\", "/"), f) for r, f in sub]
+            else:
+                files.append((p.replace("\\", "/"), p))
+    else:
+        files, how = text_files(a.file, a.glob)
     pre = prefilter(rx)
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(min(16, (os.cpu_count() or 2) * 2)) as ex:
@@ -303,7 +337,8 @@ def cmd_grep(a):
     if a.files_only:
         out = per_file
     emit("\n".join(out) + f"\n[toplam {hits} eslesme, {nfiles}/{len(files)} dosyada ({how})"
-         + (f"; ilk {a.m} gosterildi, -m ile artir ya da -g ile daralt" if hits > a.m and not a.files_only else "") + "]", a.max_tokens)
+         + (f"; ilk {a.m} gosterildi, -m ile artir ya da -g ile daralt" if hits > a.m and not a.files_only else "")
+         + clip_note("--width 0 ya da lines N N") + "]", a.max_tokens)
 
 
 def cmd_templates(a):
@@ -375,10 +410,12 @@ def main():
     p = P("probe", cmd_probe); p.add_argument("--depth", type=int, default=3); p.add_argument("--max-outline", type=int, default=60)
     p = P("lines", cmd_lines)
     p.add_argument("range", nargs="+", help="satir araligi: 48 62 | 48:62 | 48-62 | 48: | :62 | 48 +20")
-    p.epilog = "ornek: textview.py lines app.rs 48 62   (ya da 48:62 / 48-62)"
+    p.add_argument("--width", type=int, default=0,
+                   help="N karakterden uzun satirlari isaretleyerek kisalt (minified dosyalar); kisalan satir okunmus sayilmaz")
+    p.epilog = "ornek: textview.py lines app.rs 48 62   (ya da 48:62 / 48-62)   minified: lines app.min.js 1 5 --width 300"
     p = P("head", cmd_head); p.add_argument("-n", type=int, default=40)
     p = P("tail", cmd_tail); p.add_argument("-n", type=int, default=40)
-    p = P("grep", cmd_grep); p.add_argument("regex")
+    p = P("grep", cmd_grep); p.add_argument("regex"); p.add_argument("more", nargs="*", help=argparse.SUPPRESS)
     p.add_argument("-C", type=int, default=0, help="eslesmenin oncesi ve sonrasi N satir")
     p.add_argument("-A", type=int, help="eslesmeden sonra N satir (fonksiyon govdesi icin)")
     p.add_argument("-B", type=int, help="eslesmeden once N satir")
@@ -395,6 +432,17 @@ def main():
     p = P("section", cmd_section); p.add_argument("regex")
     p = P("strings", cmd_strings); p.add_argument("--min", type=int, default=6)
     a = ap.parse_args()
+    a.paths = None
+    if a.cmd == "grep":
+        # several targets: 'a.js,b.css' REGEX, or a.js b.css ... REGEX (the last word is the regex)
+        parts = [p for p in a.file.split(",") if p] if "," in a.file and not os.path.exists(a.file) else [a.file]
+        if a.more:
+            parts, a.regex = parts + [a.regex] + a.more[:-1], a.more[-1]
+        if len(parts) > 1:
+            miss = [p for p in parts if not os.path.exists(p)]
+            if miss:
+                sys.exit(f"Bulunamadi: {', '.join(miss)}")
+            a.paths, a.file = parts, parts[0]
     if getattr(a, "fixed", False):
         a.regex = re.escape(a.regex)
     if not os.path.exists(a.file):

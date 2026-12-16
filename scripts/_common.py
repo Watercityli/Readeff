@@ -1,8 +1,57 @@
 """Shared helpers for readeff scripts (stdlib only)."""
 import os, re, sys
 
+def _parent_is_powershell():
+    """Windows: is our parent process PowerShell? (toolhelp snapshot, ~1 ms; any failure -> False)"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class PE(ctypes.Structure):
+            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                        ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                        ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                        ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+        k = ctypes.windll.kernel32
+        k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        snap = k.CreateToolhelp32Snapshot(2, 0)
+        names, parents, e = {}, {}, PE()
+        e.dwSize = ctypes.sizeof(PE)
+        ok = k.Process32FirstW(wintypes.HANDLE(snap), ctypes.byref(e))
+        while ok:
+            names[e.th32ProcessID], parents[e.th32ProcessID] = e.szExeFile.lower(), e.th32ParentProcessID
+            ok = k.Process32NextW(wintypes.HANDLE(snap), ctypes.byref(e))
+        k.CloseHandle(wintypes.HANDLE(snap))
+        return names.get(parents.get(os.getpid()), "") in ("powershell.exe", "pwsh.exe")
+    except Exception:
+        return False
+
+
+def _out_encoding():
+    """UTF-8, except when PowerShell reads our pipe with a non-UTF-8 console code page (857, 1254 ...): it would
+    decode UTF-8 as that code page and turn every Turkish letter into two junk characters. Then write in its code
+    page; characters it lacks become \\uXXXX (visible, not lost). READEFF_ENCODING overrides."""
+    enc = os.environ.get("READEFF_ENCODING")
+    if enc:
+        return enc
+    if os.name != "nt" or sys.stdout.isatty():
+        return "utf-8"
+    try:
+        import ctypes
+        cp = ctypes.windll.kernel32.GetConsoleOutputCP()
+    except Exception:
+        return "utf-8"
+    if cp in (0, 65001) or not _parent_is_powershell():
+        return "utf-8"
+    return f"cp{cp}"
+
+
 if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    _enc = _out_encoding()
+    try:
+        sys.stdout.reconfigure(encoding=_enc, errors="replace" if _enc == "utf-8" else "backslashreplace")
+    except LookupError:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 DEFAULT_MAX_TOKENS = 8000

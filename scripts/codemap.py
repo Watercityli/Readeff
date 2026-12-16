@@ -11,8 +11,8 @@ Options: --depth N (nesting shown, default 2), --max-files N, --no-symbols, --im
 """
 import argparse, ast, fnmatch, os, re, subprocess, sys
 
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _common  # noqa: E402,F401  (sets the stdout encoding)
 
 SKIP_DIRS = {".git", "node_modules", "dist", "build", "out", "target", "bin", "obj", ".venv", "venv", "env",
              "__pycache__", ".next", ".nuxt", ".idea", ".vscode", "coverage", ".gradle", "vendor", ".mypy_cache",

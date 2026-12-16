@@ -105,6 +105,9 @@ python -P "$RE/readeff.py" bundle src/components -g '*.svelte,*.ts'    # klasör
 - Bir hatanın bağlamı için: önce `grep "Timeout" -C 3 -m 20`, sonra gerekiyorsa `lines 120 180`.
 - `lines` aralığı esnektir: `48 62`, `48:62`, `48-62`, `48:` (sona kadar), `:62`, `48 +20` (20 satır).
 - `grep` seçenekleri: `-A N` (sonrası; bir fonksiyonun gövdesini okumak için ideal), `-B N`, `-C N`, `-m N`, `-F` (düz metin), `--case`.
+- **Birkaç dosyada arama:** `textview.py grep a.js,b.css REGEX` ya da `textview.py grep a.js b.css REGEX` (son kelime desendir); listede klasör de olabilir.
+- **Uzun satırlar (minified js/css, tek satır JSON):** hiçbir satır sessizce kesilmez. `grep` 400 karakterden uzun satırı eşleşmenin etrafından gösterir ve kesimi işaretler: `…[2867 kr] …needle… …[+639 kr]`. `lines <f> 1 5 --width 300` uzun satırları aynı biçimde kısaltır; kısalan satır okunmuş sayılmaz. Tamamı için `--width 0` (varsayılan).
+- **Kodlama:** çıktı UTF-8'dir. PowerShell UTF-8 olmayan bir konsol kod sayfasıyla (857, 1254) okuyorsa readeff çıktıyı o kod sayfasında yazar, Türkçe harfler bozulmaz; kod sayfasında olmayan karakterler `\u2192` olarak görünür. Zorlamak için `READEFF_ENCODING=utf-8`.
 - **Klasörde arama:** `textview.py grep <klasör> REGEX -g '*.ts,*.svelte' -C 2`. `.gitignore`'a uyar (git ls-files), ikili dosyaları atlar, her satırın başına `dosya:satır` yazar. `-l` yalnızca sayıları verir.
 
 ### Kod

@@ -18,9 +18,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import run as _run, emit, record, ranges_of, add_common_args  # noqa: E402
 from collections import Counter
 
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 GIT_PDFTOTEXT = [r"C:\Program Files\Git\mingw64\bin\pdftotext.exe",
                  r"C:\Program Files (x86)\Git\mingw64\bin\pdftotext.exe"]
