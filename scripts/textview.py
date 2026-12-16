@@ -175,11 +175,42 @@ def cmd_tail(a):
         record(a.file, "satir", [(int(dq[0].split("\t", 1)[0]), int(dq[-1].split("\t", 1)[0]))])
 
 
-def grep_file(path, rx, A, B, limit, width, prefix=""):
+def text_lines(text):
+    """Same numbering as reading the file in text mode (universal newlines), i.e. as Read and `lines` number it."""
+    ls = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if ls and ls[-1] == "":
+        ls.pop()
+    return enumerate(ls, 1)
+
+
+def prefilter(rx):
+    """Whole-text pre-check: a file whose text does not match it cannot have a matching line (no false negatives:
+    ^/$ match at line ends under re.M, '.' never crosses a newline). Lookarounds could see past a line end -> none."""
+    if "(?" in rx.pattern.replace("(?:", "").replace("(?i", "").replace("(?P<", ""):
+        return None
+    try:
+        str_rx = re.compile(rx.pattern, rx.flags | re.M)
+    except re.error:
+        return None
+    byte_rx = None
+    pat = rx.pattern
+    # bytes pre-check without decoding: only for ASCII patterns whose meaning is the same on UTF-8/cp1254 bytes
+    if pat.isascii() and not re.search(r"\\[wWbBsSdD]|\.|\[\^|\\[pPN]", pat.replace("\\.", "")):
+        try:
+            byte_rx = re.compile(pat.encode(), (rx.flags & re.I) | re.M)
+        except re.error:
+            byte_rx = None
+    lit = None
+    if pat.isascii() and re.fullmatch(r"[A-Za-z0-9_ \-:/@#=<>]+", pat):       # plain literal: substring test
+        lit = pat.lower().encode() if rx.flags & re.I else pat.encode()
+    return str_rx, byte_rx, lit, bool(rx.flags & re.I)
+
+
+def grep_file(path, rx, A, B, limit, width, prefix="", text=None):
     """Matches with -A/-B context. Returns (output lines, total hits in file). Stops printing after `limit` hits."""
     before = deque(maxlen=B)
     out, hits, after, last = [], 0, 0, 0
-    for i, l in iter_lines(path):
+    for i, l in (text_lines(text) if text is not None else iter_lines(path)):
         if rx.search(l):
             hits += 1
             if hits <= limit:
@@ -211,16 +242,31 @@ def text_files(root, glob):
             continue
         if SKIP_FILES.search(rel):
             continue
-        try:
-            if os.path.getsize(f) > 20 * 1024 * 1024:
-                continue
-            with open(f, "rb") as fh:
-                if b"\0" in fh.read(4096):
-                    continue
-        except OSError:
-            continue
         res.append((rel, f))
     return res, how
+
+
+def load_for_grep(f, pre):
+    """Read a file once: None if too big/binary/unreadable, "" if the pre-check rules out any match, else its text."""
+    from _common import decode_bytes
+    try:
+        if os.path.getsize(f) > 20 * 1024 * 1024:
+            return None
+        with open(f, "rb") as fh:
+            b = fh.read()
+    except OSError:
+        return None
+    utf16 = b[:2] in (b"\xff\xfe", b"\xfe\xff")
+    if b"\0" in b[:4096] and not utf16:
+        return None
+    if pre is not None and not utf16:
+        if pre[2] is not None:
+            if pre[2] not in (b.lower() if pre[3] else b):
+                return ""
+        elif pre[1] is not None and not pre[1].search(b):
+            return ""
+    t = decode_bytes(b)[0]
+    return "" if pre is not None and not pre[0].search(t) else t
 
 
 def cmd_grep(a):
@@ -235,9 +281,16 @@ def cmd_grep(a):
         emit("\n".join(out) + f"\n[toplam {hits} eslesme" + (f"; ilk {a.m} gosterildi, -m ile artir" if hits > a.m else "") + "]", a.max_tokens)
         return
     files, how = text_files(a.file, a.glob)
+    pre = prefilter(rx)
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(min(16, (os.cpu_count() or 2) * 2)) as ex:
+        texts = list(ex.map(lambda rf: load_for_grep(rf[1], pre), files))
+    files = [(rf, t) for rf, t in zip(files, texts) if t is not None]
     out, hits, nfiles, left, per_file = [], 0, 0, a.m, []
-    for rel, f in files:
-        o, h = grep_file(f, rx, A, B, 0 if a.files_only else max(left, 0), a.width, prefix=f"{rel}:")
+    for (rel, f), t in files:
+        if not t:
+            continue
+        o, h = grep_file(f, rx, A, B, 0 if a.files_only else max(left, 0), a.width, prefix=f"{rel}:", text=t)
         if h:
             per_file.append(f"{rel} ({h})")
             nfiles += 1

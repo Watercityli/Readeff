@@ -29,7 +29,7 @@ When Claude Code reads a large PDF, spreadsheet, log or source file directly, it
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/charts/mapping-en-dark.svg"><img src="docs/charts/mapping-en-light.svg" width="100%" alt="Mapping system: file, router, seven type tools, map, targeted read, coverage ledger and verify"></picture>
 
 1. **Router** (`readeff.py`) detects the type from the extension and the first bytes, converts legacy formats (`.doc`, `.ppt`) with LibreOffice when present, and hands the file to one of seven tools.
-2. **Map** (probe) shows the skeleton, not the content: headings and sections with line/page addresses, the approximate token size of each part, table/image/code pages, column statistics. Repeats where only numbers change (`Section 1…15`, `df0…df14`) fold into one line. A map is usually **1–5%** of the file.
+2. **Map** (probe) shows the skeleton, not the content. For code one algorithm serves every language: signature detail is lowered step by step until the map fits ~5% of the file (parameter noise → fold short members → parameter counts); symbol names and line addresses survive every level. For other types: headings and sections with line/page addresses, the approximate token size of each part, table/image/code pages, column statistics. Repeats where only numbers change (`Section 1…15`, `df0…df14`) fold into one line. A map is usually **1–5%** of the file.
 3. **Targeted read** fetches only the needed part by its address: `text -p 47`, `section 'Title'`, `sql "SELECT …"`, `lines 120 180`.
 4. **Coverage ledger** marks every part shown in full; the unread range decides the next step. **verify** compares the output word by word with an independent extraction.
 5. **Cache** keeps the map of big files and PDF page text, so later steps on the same file return instantly. **Read hooks** stop whole reads of big files and record what Read showed.
@@ -85,7 +85,7 @@ Measured on real files with tiktoken `cl100k`. "Direct" is the full content Clau
 | 📄 169-page PDF, one chapter | 74.9k | 2.8k | **96.3%** |
 | 📝 DOCX contract, whole (vs raw XML) | 95.1k | 3.4k | **96.5%** |
 | 🖥️ 12-slide deck, one slide | 8k | 0.6k | **93%** |
-| 💻 2.6k-line C++ header, one function | 32.2k | 3.0k | **90.6%** |
+| 💻 2.6k-line C++ header, one function | 32.2k | 2.3k | **92.9%** |
 | 📘 Markdown / EPUB, one section | 11k / 15k | 1.5k / 1.6k | **86–89%** |
 | 📦 12 small JS files, **all of them** (`cat`) | 26.4k | 19.3k | **26.6%** |
 

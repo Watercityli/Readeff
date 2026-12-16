@@ -130,6 +130,186 @@ def nest(spans, depth):
     return out
 
 
+# ---------- adaptive map compaction (all languages) ----------
+# The map is built at full detail; if it is over its token budget, detail is lowered step by step and the first
+# level that fits is used. Levels: 0 full | 1 parameter noise out | 2 short leaf members folded | 3 parameter counts.
+# Every symbol keeps its name and line range at every level: only signature detail is traded for tokens.
+TYPE_FIRST = C_FAMILY | {".java", ".cs", ".dart", ".groovy"}            # `Type name`
+NAME_FIRST = {".go"}                                                   # `name Type`
+SELF_PARAMS = {"self", "&self", "&mut self", "mut self", "cls", "this", "&'a self", "&'a mut self"}
+_C_PARAM = re.compile(r"^(?P<t>.*?[\w>\]\)*&.?])\s*(?<![\w])(?P<n>[*&]*\s*[A-Za-z_]\w*)(?P<a>\s*\[[^\]]*\])?$")
+_C_WORDS = {"const", "volatile", "unsigned", "signed", "long", "short", "int", "char", "double", "float", "bool", "void",
+            "auto", "struct", "class", "enum", "typename", "string", "object", "var", "dynamic"}
+
+
+def _split_top(s, sep=","):
+    parts, cur, d = [], "", 0
+    for ch in s:
+        d += ch in "([<{"
+        d -= ch in ")]>}"
+        if ch == sep and d == 0:
+            parts.append(cur); cur = ""
+        else:
+            cur += ch
+    parts.append(cur)
+    return [x.strip() for x in parts if x.strip()]
+
+
+def _param_span(sig, ext=""):
+    """(start, end) of the real parameter list: the '(' after the symbol name, skipping 'operator()' and a Go
+    method receiver 'func (s *T) Name(...)'."""
+    i = sig.find("(")
+    if ext == ".go" and re.match(r"\s*func\s*\(", sig):
+        k = sig.find(")", i)
+        i = sig.find("(", k + 1) if k > 0 else -1
+    while i >= 0 and sig[i:i + 2] == "()" and sig[i + 2:i + 3] == "(":
+        i += 2
+    if i < 0:
+        return None
+    d = 0
+    for j in range(i, len(sig)):
+        d += sig[j] in "([<{"
+        d -= sig[j] in ")]>}"
+        if d == 0:
+            return i, j
+    return None
+
+
+def _top_colon(p):
+    d = 0
+    for k, ch in enumerate(p):
+        d += ch in "([<{"
+        d -= ch in ")]>}"
+        if ch == ":" and d == 0 and p[k + 1:k + 2] != ":" and p[k - 1:k] != ":":
+            return k
+    return -1
+
+
+def _short_param(p, ext):
+    """One parameter without its noise; None drops it (self/this)."""
+    if p.strip() in SELF_PARAMS or re.fullmatch(r"&?('\w+\s+)?(mut\s+)?self(\s*:.*)?", p.strip()):
+        return None
+    dflt = ""
+    eq = _split_top(p, "=")
+    if len(eq) > 1 and "=>" not in p and not p.strip().startswith("="):
+        p, d = eq[0], "=".join(eq[1:]).strip()
+        dflt = "=" + (d if len(d) <= 12 else "…")
+    p = re.sub(r"^(@\w+(\([^)]*\))?\s+)+", "", p.strip())              # Java/Kotlin/TS decorators
+    if re.fullmatch(r"\w+:", p):                                          # Ruby keyword arg `key:`
+        return p + dflt
+    k = _top_colon(p)
+    if k > 0 and ext not in TYPE_FIRST:                                   # name: Type  (py, ts, rs, kt, swift, scala)
+        words = p[:k].split()
+        if ext == ".swift" and len(words) >= 2:                           # Swift: external label is what callers see
+            return (words[-1] if words[-2] == "_" else words[-2]) + dflt
+        return words[-1] + dflt
+    if ext == ".php" or "$" in p:                                         # PHP: ?Type $name
+        m = re.search(r"&?\.{0,3}\$\w+", p)
+        return (m.group(0) if m else p) + dflt
+    if ext in NAME_FIRST:                                                 # Go: name Type / variadic ...Type
+        return p.split()[0] + dflt
+    if ext in TYPE_FIRST:                                                 # Type name -> Type
+        m = _C_PARAM.match(p)
+        nm = m.group("n").lstrip("*& ") if m else ""
+        if m and len(p.split()) >= 2 or (m and nm != p):
+            if nm not in _C_WORDS and "(" not in m.group("n"):
+                star = re.match(r"[*&]*", m.group("n").strip()).group(0)
+                p = (m.group("t") + star).rstrip() + (m.group("a") or "").strip()
+                p = re.sub(r"^(final|ref|in|out|params|readonly|scoped)\s+", lambda x: "" if x.group(1) in ("final", "readonly", "scoped") else x.group(0), p)
+        return p + dflt
+    return p + dflt
+
+
+MODIFIERS = re.compile(r"\b(public|private|protected|internal|static|final|abstract|override|virtual|async|suspend|open|"
+                       r"sealed|inline|export|default|pub(\([\w:]+\))?|unsafe|extern|readonly|synchronized|"
+                       r"function|func|fun|fn|def|operator|constexpr|noexcept|explicit|_GLIBCXX\w*)\s+")
+
+
+def shrink_sig(sig, ext, level):
+    sp = _param_span(sig, ext)
+    if not sp:
+        return sig
+    i, j = sp
+    if KIND_RE.search(sig[:i]) or re.match(r"\s*(class|struct|enum|interface|record)\b", sig):
+        return MODIFIERS.sub("", sig) if level >= 2 else sig      # class X(Base) / record R(int a): bases, not params
+    params = _split_top(sig[i + 1:j])
+    if level >= 2:
+        head = MODIFIERS.sub("", sig[:i])
+        if ext == ".go":                                              # (s *T) Name -> T.Name
+            head = re.sub(r"^\s*\(\s*\w*\s*\*?\s*([\w.\[\]]+)\s*\)\s*", r"\1.", head)
+        if level >= 3 and ext in TYPE_FIRST:                          # Optional<R> load( -> load(
+            m = re.search(r"(~?[\w$]+(?:::~?[\w$]+)*|operator\s*\S+)\s*$", head)
+            if m and m.start() > 0 and not KIND_RE.search(head):
+                head = head[m.start():]
+        sig, j, i = head + sig[i:], j - (i - len(head)), len(head)
+        tail = re.sub(r"(\s+[A-Z_][A-Z0-9_]{3,}(\([^)]*\))?)+\s*$", "", sig[j + 1:])  # trailing macros
+        sig = sig[:j + 1] + tail
+    if level >= 3:
+        params = [x for x in (_short_param(p, ext) for p in params) if x is not None]
+        inner = f"…{len(params)}" if params else ""
+    else:
+        inner = ", ".join(x for x in (_short_param(p, ext) for p in params) if x is not None)
+    return sig[:i + 1] + inner + sig[j:]
+
+
+def strip_param_names(sig):
+    """C/C++ helper kept for callers/tests: 'f(const T& __x, int __n = 0)' -> 'f(const T&, int=0)'."""
+    return shrink_sig(sig, ".cpp", 1)
+
+
+KIND_RE = re.compile(r"\b(?:class|struct|enum|interface|trait|type|impl|record|object|module|protocol|extension|"
+                     r"namespace|union|typedef)\s+([\w$.:<>]+)")
+
+
+def _name(s):
+    if "(" not in s:
+        m = KIND_RE.search(s)
+        if m:
+            return m.group(1)
+    m = re.search(r"([~\w$.:<>-]+?)\s*\(", s) or re.search(r"([~\w$.:<>-]+)\s*$", s)
+    nm = m.group(1) if m else (s.split() or [s])[0]
+    return nm.split("::")[-1] if "::" in nm and not nm.endswith("::") else nm
+
+
+def fold_short(syms, max_lines=3):
+    """Consecutive short leaf members (<= max_lines lines, no children) at one indent -> one line, names + lines."""
+    out, i, n = [], 0, len(syms)
+    leaf = lambda k: k + 1 >= n or len(syms[k + 1][0]) <= len(syms[k][0])  # noqa: E731
+    short = lambda k: syms[k][1] and (syms[k][2] or syms[k][1]) - syms[k][1] + 1 <= max_lines and leaf(k)  # noqa: E731
+    while i < n:
+        if not short(i):
+            out.append(syms[i]); i += 1; continue
+        j = i
+        while j < n and short(j) and syms[j][0] == syms[i][0]:
+            j += 1
+        if j - i < 3:
+            out += syms[i:j]; i = j; continue
+        groups = {}
+        for ind, a, b, s in syms[i:j]:
+            groups.setdefault(_name(s), []).append(a)
+        txt = " · ".join(f"{k} L{','.join(map(str, v))}" for k, v in groups.items())
+        out.append((syms[i][0], 0, 0, f"kisa ({j - i}, <= {max_lines} satir): {txt}"))
+        i = j
+    return out
+
+
+def compact(syms, ext, budget, level=None):
+    """Lowest detail loss that fits the token budget. -> (syms, level used)."""
+    cost = lambda ss: sum(len(x[0]) + len(x[3]) + 12 for x in ss) / 3.5  # noqa: E731
+    levels = [level] if level is not None else [0, 1, 2, 3]
+    best = syms
+    for lv in levels:
+        ss = syms
+        if lv >= 1:
+            ss = [(ind, a, b, shrink_sig(s, ext, lv) if a else s) for ind, a, b, s in ss]
+        if lv >= 2:
+            ss = fold_short(ss)
+        best = ss
+        if cost(ss) <= budget:
+            return ss, lv
+    return best, levels[-1]
+
+
 def rx_spans(src, ext=""):
     lines = src.splitlines()
     cfam = ext in C_FAMILY
@@ -161,7 +341,11 @@ def rx_spans(src, ext=""):
                     if "(" not in prev or prev.endswith((";", "}")):
                         break
                     s, start = prev, k + 1
-                found.append((len(m.group("i").expandtabs(4)), start, s[:110]))
+                k, sig = i, s                         # signature spread over lines: join until parens balance
+                while sig.count("(") > sig.count(")") and k < min(len(lines), i + 8):
+                    sig += " " + lines[k].strip()
+                    k += 1
+                found.append((len(m.group("i").expandtabs(4)), start, sig[:400]))
                 break
     if not found:
         return []
@@ -404,9 +588,11 @@ def fmt(syms, extra=None):
     while i < len(syms):
         ind, a, b, s = syms[i]
         if a == 0:
-            out.append(f"  {s[:160]}")
+            out.append(f"  {ind}{s[:400]}")
             i += 1
             continue
+        if len(s) > 150:
+            s = s[:149] + "…"
         group = [(a, b)]
         j = i + 1
         while (j < len(syms) and syms[j][0] == ind and syms[j][3] == s and syms[j][1]
@@ -478,6 +664,8 @@ def main():
     ap.add_argument("--fields", action="store_true", help="struct/enum/interface/type/class uyelerini (alan, varyant) de listele")
     ap.add_argument("--max-lines", type=int, default=200, help="cikti satir siniri (0 = sinirsiz)")
     ap.add_argument("--page", type=int, default=1, help="--max-lines'lik sayfa no")
+    ap.add_argument("--detail", type=int, choices=range(0, 4), help="0=tam imza ... 3=en kisa (varsayilan: butceye gore otomatik)")
+    ap.add_argument("--budget", type=int, help="harita token butcesi (varsayilan: dosyanin %%5'i, en az 400)")
     a = ap.parse_args()
     if not os.path.exists(a.path):
         sys.exit(f"Bulunamadi: {a.path}")
@@ -489,6 +677,8 @@ def main():
             sys.exit(f"Gecersiz --grep regex: {e}")
     out = []
 
+    levels_used = []
+
     def one(path, src, depth, imports):
         syms = symbols(path, src, depth, imports)
         extra = member_map(path, src, syms) if a.fields or rx else None
@@ -496,7 +686,12 @@ def main():
         if rx:
             syms, by_member = filter_syms(syms, rx, extra)
             shown = shown or by_member
-        return fmt(syms, shown), len(syms)
+        n = len(syms)
+        if not rx and not a.fields and a.detail != 0:
+            budget = a.budget if a.budget else max(400, len(src) / 3.5 * 0.05)
+            syms, lv = compact(syms, os.path.splitext(path)[1].lower(), budget, None if a.detail is None else 4 - a.detail)
+            levels_used.append(lv)
+        return fmt(syms, shown), n
 
     if os.path.isfile(a.path):
         src = read_text(a.path)
@@ -507,6 +702,10 @@ def main():
         sfc = a.path.lower().endswith((".svelte", ".vue"))
         lines, n = one(a.path, src, 12 if rx else max(a.depth, 6 if sfc else 3), True)
         out += lines if n else ["  (eslesen sembol yok; textview.py grep ile metinde ara)" if rx else "  (sembol bulunamadi)"]
+        if levels_used and levels_used[0]:
+            out.append(f"[harita sikistirildi, seviye {levels_used[0]}: "
+                       + ["", "parametre turu/adi gurultusu atildi", "+ kisa uyeler katlandi", "+ parametreler sayiya indi"][levels_used[0]]
+                       + "; tam imza: --detail 0 ya da --grep AD]")
         page_out(out, a)
         return
 

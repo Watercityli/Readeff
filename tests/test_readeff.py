@@ -2,7 +2,7 @@
 
 The central guarantee is tested per format: `verify.py` (readeff output vs an independent raw extraction)
 must report no missing words, and marker words hidden in places careless readers skip must appear."""
-import json, os, shutil, subprocess, sys, tempfile, unittest
+import json, os, re, shutil, subprocess, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
@@ -197,6 +197,57 @@ class T(unittest.TestCase):
             svg = make_diagram.diagram("dark", lang)
             self.assertTrue(svg.startswith("<svg") and svg.endswith("</svg>"))
             self.assertIn("codemap", svg)
+
+    def test_signature_shrink_all_languages(self):
+        sys.path.insert(0, SCRIPTS)
+        from codemap import shrink_sig as f
+        cases = {
+            (".cpp", "_M_insert(_Base_ptr __x, const T& __v = T())", 1): "_M_insert(_Base_ptr, const T&=T())",
+            (".cpp", "p(char buf[10])", 1): "p(char[10])",
+            (".py", "def f(self, path, depth=2)", 1): "def f(path, depth=2)",
+            (".ts", "async load(id: string, opts?: Options): Promise<User>", 1): "async load(id, opts?): Promise<User>",
+            (".rs", "pub fn new(&mut self, name: &str, cap: usize) -> Self", 1): "pub fn new(name, cap) -> Self",
+            (".go", "func (s *Server) Handle(w http.ResponseWriter, r *http.Request) error", 1): "func (s *Server) Handle(w, r) error",
+            (".go", "func (s *Server) Handle(w http.ResponseWriter, r *http.Request) error", 3): "Server.Handle(…2) error",
+            (".java", "public List<String> find(@NonNull String query, final int limit)", 1): "public List<String> find(String, int)",
+            (".java", "public List<String> find(@NonNull String query, final int limit)", 3): "find(…2)",
+            (".kt", "fun render(vararg items: Item, scale: Float = 1f): View", 1): "fun render(items, scale=1f): View",
+            (".swift", "func move(_ from: Int, to dest: Int) -> Bool", 1): "func move(from, to) -> Bool",
+            (".php", "public function save(?User $user, array &$opts = []): bool", 1): "public function save($user, &$opts=[]): bool",
+            (".rb", "def initialize(name, opts = {}, *rest, key:)", 1): "def initialize(name, opts={}, *rest, key:)",
+            (".py", "class Foo(Base, Mixin)", 3): "class Foo(Base, Mixin)",
+        }
+        for (ext, sig, lv), want in cases.items():
+            self.assertEqual(f(sig, ext, lv), want, (ext, sig, lv))
+
+    def test_map_compaction_keeps_every_address(self):
+        src = "".join(f"class S{c} {{\n" + "".join(f"  public int get{g}() {{\n    return {g};\n  }}\n" for g in range(5))
+                      + "".join(f"  public Optional<Response> run{m}(final RequestContext context, Map<String, List<Item>> items, int limit) {{\n"
+                                + "    // body line\n" * 12 + "  }\n" for m in range(8)) + "}\n" for c in range(6))
+        p = os.path.join(T.tmp, "Big.java")
+        with open(p, "w") as fh:
+            fh.write(src)
+        full, _ = run("codemap.py", p, "--detail", "0", "--max-lines", "0")
+        auto, _ = run("codemap.py", p, "--max-lines", "0")
+        self.assertIn("harita sikistirildi", auto)
+        self.assertLess(len(auto), len(full) * 0.7)
+        for ln in set(re.findall(r"L(\d+)", full)):
+            self.assertRegex(auto, rf"(L|,){ln}\b")
+
+    def test_folder_grep_prefilter_exact(self):
+        sys.path.insert(0, SCRIPTS)
+        import textview
+        files, _ = textview.text_files(T.tmp, None)
+        for pat in (r"^##", r"bolum$", r"Ornek(?= metin)", "TODO", r"ş|ç", r"a.b"):
+            rx = re.compile(pat, re.I)
+            pre = textview.prefilter(rx)
+            for rel, f in files:
+                slow = textview.grep_file(f, rx, 0, 0, 10 ** 6, 400)
+                t = textview.load_for_grep(f, pre)
+                if t is None:
+                    continue
+                fast = textview.grep_file(f, rx, 0, 0, 10 ** 6, 400, text=t) if t else ([], 0)
+                self.assertEqual(slow, fast, (pat, rel))
 
     def test_html_title(self):
         out, _ = run("docview.py", "text", self.f("page.html"), "--max-tokens", "0")

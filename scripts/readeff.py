@@ -16,7 +16,15 @@ import os, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from _common import human, est_tokens  # noqa: E402
-from codemap import CODE_EXT, SKIP_DIRS  # noqa: E402
+
+
+def __getattr__(name):            # CODE_EXT / SKIP_DIRS: import codemap only when a code path needs it
+    if name in ("CODE_EXT", "SKIP_DIRS"):
+        import codemap
+        return getattr(codemap, name)
+    raise AttributeError(name)
+
+
 
 DOC_EXT = {".docx", ".docm", ".dotx", ".pptx", ".pptm", ".ppsx", ".odt", ".odp", ".epub", ".html", ".htm",
            ".xhtml", ".rtf", ".eml", ".ipynb"}
@@ -94,6 +102,7 @@ def route(path):
         return "dataview", "probe"
     if ext in (".svg", ".npy"):
         return ext[1:], None
+    from codemap import CODE_EXT
     if ext in CODE_EXT:
         return "codemap", None
     if b"\0" in b[:4096] and b[:2] not in (b"\xff\xfe", b"\xfe\xff"):
@@ -105,6 +114,7 @@ def survey_dir(path):
     from collections import Counter
     cnt, size, big, files = Counter(), Counter(), [], 0
     for dp, dn, fn in os.walk(path):
+        from codemap import SKIP_DIRS
         dn[:] = [d for d in dn if d not in SKIP_DIRS and not d.startswith(".")]
         for f in fn:
             p = os.path.join(dp, f)
@@ -119,6 +129,7 @@ def survey_dir(path):
     print(f"[readeff] klasor: {path}  {files} dosya (node_modules/.git/build vb. haric)")
     print("Uzantilar: " + ", ".join(f"{e}:{c}({human(size[e])})" for e, c in cnt.most_common(15)))
     print("En buyukler: " + ", ".join(f"{n} ({human(s)})" for s, n in big[:8]))
+    from codemap import CODE_EXT
     code = sum(c for e, c in cnt.items() if e in CODE_EXT)
     if code:
         print(f"\nKod dosyasi: {code} -> python -P \"{os.path.join(HERE, 'codemap.py')}\" \"{path}\" [-g '*.py'] [--depth 1] [--grep AD]; metin aramasi: textview.py grep <klasor> REGEX -g '*.py'")

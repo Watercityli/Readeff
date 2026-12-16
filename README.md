@@ -29,7 +29,7 @@ Claude Code büyük bir PDF'i, Excel'i, log dosyasını veya kod dosyasını do�
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/charts/mapping-tr-dark.svg"><img src="docs/charts/mapping-tr-light.svg" width="100%" alt="Haritalama sistemi: dosya, yönlendirici, yedi tür aracı, harita, hedefli okuma, kapsama defteri ve verify"></picture>
 
 1. **Yönlendirici** (`readeff.py`) türü uzantıdan ve dosyanın ilk baytlarından bulur, eski biçimleri (`.doc`, `.ppt`) varsa LibreOffice ile çevirir ve dosyayı yedi araçtan birine verir.
-2. **Harita** (probe) dosyanın tamamını değil, iskeletini gösterir: başlıklar ve bölümler satır/sayfa adresiyle, her bölümün yaklaşık token boyutu, tablo/görsel/kod sayfaları, sütun istatistikleri. Yalnızca sayıları değişen tekrarlar (`Bölüm 1…15`, `df0…df14`) tek satıra katlanır. Harita genelde dosyanın **%1–5'i** kadardır.
+2. **Harita** (probe) dosyanın tamamını değil, iskeletini gösterir. Kodda bütün diller için aynı algoritma çalışır: harita dosyanın ~%5'ine sığana kadar imza ayrıntısı kademeli azaltılır (parametre gürültüsü → kısa üyeleri katlama → parametre sayısı); sembol adları ve satır adresleri hiçbir seviyede kaybolmaz. Diğer türlerde: başlıklar ve bölümler satır/sayfa adresiyle, her bölümün yaklaşık token boyutu, tablo/görsel/kod sayfaları, sütun istatistikleri. Yalnızca sayıları değişen tekrarlar (`Bölüm 1…15`, `df0…df14`) tek satıra katlanır. Harita genelde dosyanın **%1–5'i** kadardır.
 3. **Hedefli okuma** haritadaki adresle yalnızca gereken parçayı getirir: `text -p 47`, `section 'Başlık'`, `sql "SELECT …"`, `lines 120 180`.
 4. **Kapsama defteri** eksiksiz gösterilen her parçayı işaretler; okunmayan aralık bir sonraki adımı belirler. **verify** çıktıyı bağımsız bir çıkarımla kelime kelime karşılaştırır.
 5. **Önbellek** büyük dosyanın haritasını ve PDF sayfa metnini saklar; aynı dosyada sonraki adımlar anında döner. **Read hook'ları** büyük dosyanın tamamen okunmasını durdurur ve Read'in gösterdiklerini deftere işler.
@@ -83,7 +83,7 @@ L1 Proje Kilavuzu  (~97 tok)
 | 📄 169 sayfalık PDF, bir bölüm | 74.9k | 2.8k | **%96.3** |
 | 📝 DOCX sözleşme, tamamı (ham XML'e karşı) | 95.1k | 3.4k | **%96.5** |
 | 🖥️ 12 slaytlık sunum, tek slayt | 8k | 0.6k | **%93** |
-| 💻 C++ header 2.6k satır, bir fonksiyon | 32.2k | 3.0k | **%90.6** |
+| 💻 C++ header 2.6k satır, bir fonksiyon | 32.2k | 2.3k | **%92.9** |
 | 📘 Markdown / EPUB, tek bölüm | 11k / 15k | 1.5k / 1.6k | **%86–89** |
 | 📦 12 küçük JS dosyası, **hepsi** (`cat`) | 26.4k | 19.3k | **%26.6** |
 
