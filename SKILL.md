@@ -107,6 +107,7 @@ python -P "$RE/readeff.py" bundle src/components -g '*.svelte,*.ts'    # klasör
 - `grep` seçenekleri: `-A N` (sonrası; bir fonksiyonun gövdesini okumak için ideal), `-B N`, `-C N`, `-m N`, `-F` (düz metin), `--case`.
 - **Birkaç dosyada arama:** `textview.py grep a.js,b.css REGEX` ya da `textview.py grep a.js b.css REGEX` (son kelime desendir); listede klasör de olabilir.
 - **Uzun satırlar (minified js/css, tek satır JSON):** hiçbir satır sessizce kesilmez. `grep` 400 karakterden uzun satırı eşleşmenin etrafından gösterir ve kesimi işaretler: `…[2867 kr] …needle… …[+639 kr]`. `lines <f> 1 5 --width 300` uzun satırları aynı biçimde kısaltır; kısalan satır okunmuş sayılmaz. Tamamı için `--width 0` (varsayılan).
+- **Hız:** her çağrı ayrı bir Python süreci olduğundan ağır modüller (zipfile, email, tarfile, sqlite3, xml) yalnızca gerektiğinde yüklenir. Claude Code `PYTHONDONTWRITEBYTECODE=1` ile çalıştığı için betikler `scripts/__pycache__`'e bir kez kendileri derlenir (betik değişince yeniden); kapatmak için `READEFF_NO_PYC=1`.
 - **Kodlama:** çıktı UTF-8'dir. PowerShell UTF-8 olmayan bir konsol kod sayfasıyla (857, 1254) okuyorsa readeff çıktıyı o kod sayfasında yazar, Türkçe harfler bozulmaz; kod sayfasında olmayan karakterler `\u2192` olarak görünür. Zorlamak için `READEFF_ENCODING=utf-8`.
 - **Klasörde arama:** `textview.py grep <klasör> REGEX -g '*.ts,*.svelte' -C 2`. `.gitignore`'a uyar (git ls-files), ikili dosyaları atlar, her satırın başına `dosya:satır` yazar. `-l` yalnızca sayıları verir.
 

@@ -34,8 +34,8 @@ def _out_encoding():
     enc = os.environ.get("READEFF_ENCODING")
     if enc:
         return enc
-    if os.name != "nt" or sys.stdout.isatty():
-        return "utf-8"
+    if os.name != "nt" or "SHLVL" in os.environ or sys.stdout.isatty():
+        return "utf-8"          # SHLVL: started from bash/sh, which reads UTF-8 bytes (skips ~25 ms of ctypes work)
     try:
         import ctypes
         cp = ctypes.windll.kernel32.GetConsoleOutputCP()
@@ -54,7 +54,50 @@ if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
+
+def _ensure_bytecode():
+    """Claude Code runs Python with PYTHONDONTWRITEBYTECODE=1, so every call recompiled every script (~20 ms).
+    Python still READS valid .pyc files under that flag: compile ours once (and again when a script changes)."""
+    if not sys.dont_write_bytecode or not sys.implementation.cache_tag or os.environ.get("READEFF_NO_PYC"):
+        return
+    try:
+        d = os.path.dirname(os.path.abspath(__file__))
+        pc = os.path.join(d, "__pycache__")
+        tag = sys.implementation.cache_tag
+        for fn in os.listdir(d):
+            if not fn.endswith(".py"):
+                continue
+            src, pyc = os.path.join(d, fn), os.path.join(pc, f"{fn[:-3]}.{tag}.pyc")
+            try:
+                if os.stat(pyc).st_mtime >= os.stat(src).st_mtime:
+                    continue
+            except OSError:
+                pass
+            import py_compile
+            py_compile.compile(src, cfile=pyc, doraise=False, quiet=2)
+    except OSError:
+        pass
+
+
+_ensure_bytecode()
+
 DEFAULT_MAX_TOKENS = 8000
+
+
+def lazy(name):
+    """Import `name` now, execute it on first attribute use. Every call is a new process, so a heavy module a
+    command never touches (email 46 ms, zipfile 30, tarfile 19, xml 15, subprocess 11, sqlite3 8) is pure cost."""
+    if name in sys.modules:
+        return sys.modules[name]
+    import importlib.util
+    spec = importlib.util.find_spec(name)
+    if spec is None or spec.loader is None:
+        return __import__(name, fromlist=["_"])
+    spec.loader = importlib.util.LazyLoader(spec.loader)
+    m = importlib.util.module_from_spec(spec)
+    sys.modules[name] = m
+    spec.loader.exec_module(m)
+    return m
 
 
 def est_tokens(s):
@@ -351,7 +394,6 @@ def collapse_runs(lines, min_rep=4):
 
 def run(fn, a, path=None):
     """Call a sub-command; turn I/O and format errors into one clear line instead of a traceback."""
-    import zipfile
     try:
         return fn(a)
     except BrokenPipeError:
@@ -363,12 +405,17 @@ def run(fn, a, path=None):
             except OSError:
                 quiet_broken_pipe()                  # stdout itself is gone
         return _fail(a, path, e)
-    except (zipfile.BadZipFile, UnicodeError, ValueError, KeyError) as e:
+    except (UnicodeError, ValueError, KeyError) as e:
         return _fail(a, path, e)
+    except Exception as e:
+        zf = sys.modules.get("zipfile")      # BadZipFile can only come from an already imported zipfile:
+        if zf and isinstance(e, zf.BadZipFile):   # importing it up front cost ~25 ms (zipfile+shutil) per call
+            return _fail(a, path, e)
+        raise
 
 
 def _fail(a, path, e):
-    import zipfile
+    zf = sys.modules.get("zipfile")
     if True:
         p = path or getattr(a, "file", None) or getattr(a, "pdf", None) or getattr(a, "path", None) or ""
         extra = ""
@@ -376,7 +423,7 @@ def _fail(a, path, e):
         if einval:
             extra = (" (dosyanin icerigi diskte yok: OneDrive/iCloud 'yalnizca bulutta' yer tutucusu olabilir -> "
                      "once cihaza indir, ornegin sag tik > 'Bu cihazda her zaman tut')")
-        elif isinstance(e, zipfile.BadZipFile):
+        elif zf and isinstance(e, zf.BadZipFile):
             extra = " (zip tabanli bir Office/epub dosyasi degil ya da bozuk/sifreli; readeff.py which ile turune bak)"
         sys.exit(f"[readeff] okunamadi: {p}: {type(e).__name__}: {e}{extra}")
 

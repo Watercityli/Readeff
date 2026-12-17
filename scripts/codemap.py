@@ -9,10 +9,11 @@
 Options: --depth N (nesting shown, default 2), --max-files N, --no-symbols, --imports,
          --max-lines N (default 200, 0 = all) --page N
 """
-import argparse, ast, fnmatch, os, re, subprocess, sys
+import argparse, fnmatch, os, re, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import _common  # noqa: E402,F401  (sets the stdout encoding)
+import _common  # noqa: E402  (also sets the stdout encoding)
+ast, subprocess = _common.lazy("ast"), _common.lazy("subprocess")    # python files / git folders only
 
 SKIP_DIRS = {".git", "node_modules", "dist", "build", "out", "target", "bin", "obj", ".venv", "venv", "env",
              "__pycache__", ".next", ".nuxt", ".idea", ".vscode", "coverage", ".gradle", "vendor", ".mypy_cache",

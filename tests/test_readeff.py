@@ -292,6 +292,30 @@ class T(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.decode("cp857").split("\t", 1)[1].strip(), "Aydınlatma şöyle \\u2192 tamam")
 
+    def test_startup_stays_lean(self):
+        """Heavy modules are loaded only when used: a plain `lines` call must not import zipfile/email/tarfile/
+        sqlite3, and a broken office file still gets the friendly BadZipFile message (lazy zipfile)."""
+        code = ("import sys, runpy; sys.argv=['textview.py','lines',sys.argv[1],'1','2']\n"
+                "try:\n runpy.run_path(sys.argv[0] if False else %r, run_name='__main__')\n"
+                "except SystemExit: pass\n"
+                "import importlib.util as u\n"
+                "print('LOADED', [m for m in ('zipfile','email.policy','tarfile','sqlite3','xml.etree.ElementTree') "
+                "if m in sys.modules and not isinstance(sys.modules[m].__spec__.loader, u.LazyLoader)])"
+                % os.path.join(SCRIPTS, "textview.py"))
+        f = os.path.join(T.tmp, "k.txt")
+        with open(f, "w", encoding="utf-8") as fh:
+            fh.write("a\nb\n")
+        r = subprocess.run([sys.executable, "-P", "-c", code, f], capture_output=True,
+                           env=dict(os.environ, READEFF_NO_LEDGER="1", PYTHONIOENCODING="utf-8"))
+        self.assertIn("LOADED []", r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace"))
+        bad = os.path.join(T.tmp, "bozuk.docx")
+        with open(bad, "wb") as fh:
+            fh.write(b"PK\x03\x04bozuk")
+        out, rc = run("docview.py", "probe", bad, ok=False)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("BadZipFile", out)
+        self.assertNotIn("Traceback", out)
+
     def test_language_benchmark(self):
         """docs/bench/lang_eval.py: in all 12 languages no missed/false symbol, no lost address, verify lossless."""
         sys.path.insert(0, os.path.join(os.path.dirname(HERE), "docs", "bench"))

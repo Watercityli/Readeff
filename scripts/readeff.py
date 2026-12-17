@@ -11,11 +11,12 @@
   readeff.py install-hook [--project DIR] [--kb 48] [--uninstall]  Read guard hook into Claude Code settings
 Probe results of files >512 KB are cached by path+size+mtime (--no-cache to bypass).
 """
-import os, subprocess, sys
+import os, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from _common import human, est_tokens  # noqa: E402
+from _common import human, est_tokens, lazy  # noqa: E402
+subprocess = lazy("subprocess")      # media/LibreOffice/verify only
 
 
 def __getattr__(name):            # CODE_EXT / SKIP_DIRS: import codemap only when a code path needs it

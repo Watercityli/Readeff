@@ -10,12 +10,12 @@ Tree:    json yaml/yml toml xml (non-office)
   sql   <file> "SELECT ... FROM t"   in-memory SQLite over the data (table t; xlsx: every sheet also by name)
   get   <file> PATH                  tree path: a.b[0].c | items[*].name | items[0:5]  (xml: ElementTree path)
 """
-import argparse, csv, datetime as dt, json, os, re, sqlite3, sys, zipfile
+import argparse, csv, datetime as dt, json, os, re, sys
 from collections import Counter
-import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import emit, est_tokens, human, md_table, decode_bytes, add_common_args, detect_encoding, run as _run  # noqa: E402
+from _common import emit, est_tokens, human, md_table, decode_bytes, add_common_args, detect_encoding, run as _run, lazy  # noqa: E402
+sqlite3, zipfile, ET = lazy("sqlite3"), lazy("zipfile"), lazy("xml.etree.ElementTree")   # loaded on first use
 
 csv.field_size_limit(min(sys.maxsize, 2**31 - 1))
 MAX_ROWS = 2_000_000

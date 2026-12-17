@@ -6,9 +6,10 @@
   grep    <arc> <regex> [-g '*.py'] [-m 5]       search text members, without extracting
   extract <arc> <outdir> [-g pattern ...]        safe extract (blocks ../ and absolute paths) into a NEW dir
 """
-import argparse, fnmatch, os, re, sys, tarfile, zipfile
+import argparse, fnmatch, os, re, sys, zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import run as _run  # noqa: E402
+from _common import run as _run, lazy  # noqa: E402
+tarfile = lazy("tarfile")     # tar archives only
 from collections import Counter, defaultdict
 
 

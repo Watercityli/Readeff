@@ -10,13 +10,13 @@ Options: --outputs N (ipynb: chars kept per output, default 300, 0 = all), --lin
 Nothing is dropped silently: headers/footers, footnotes, comments, text boxes, chart values, SmartArt text,
 quoted e-mail history, forwarded messages and text attachments are all included; `readeff.py verify` checks it.
 """
-import argparse, email, json, os, re, sys, zipfile
-from email import policy
+import argparse, json, os, re, sys
 from html.parser import HTMLParser
-import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import emit, est_tokens, human, md_table, parse_range, read_text, decode_bytes, add_common_args, compress, record, ranges_of, run as _run, collapse_runs  # noqa: E402
+from _common import emit, est_tokens, human, md_table, parse_range, read_text, decode_bytes, add_common_args, compress, record, ranges_of, run as _run, collapse_runs, lazy  # noqa: E402
+email, policy = lazy("email"), lazy("email.policy")       # .eml only
+zipfile, ET = lazy("zipfile"), lazy("xml.etree.ElementTree")   # office/epub only, not html/txt
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
